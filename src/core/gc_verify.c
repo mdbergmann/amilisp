@@ -820,7 +820,14 @@ const char *cl_gc_verify_heap_report(void)
  * turns into a Lisp string after the world is running again.
  * ====================================================================== */
 
-#define HC_KEYS      8192           /* open-addressed; a power of two */
+/* The tally table is open-addressed, a power of two, and sized from the
+ * heap in use: one slot per HC_BYTES_PER_KEY bytes.  Distinct keys are
+ * bounded by the bytecode objects plus the classes, both far larger than
+ * that, so a fixed size would fill up on a big image with whatever sits at
+ * the low addresses -- and hide exactly the kinds that were made later. */
+#define HC_KEYS_MIN  8192
+#define HC_KEYS_MAX  (1u << 20)
+#define HC_BYTES_PER_KEY 128
 #define HC_TOP_MAX   100
 #define HC_SINGLES   10
 #define HC_REPORT_CAP 32768
@@ -858,11 +865,11 @@ static void hc_say_to(HC_Report *r, const char *fmt, ...)
 }
 #define hc_say(...) hc_say_to(&rep, __VA_ARGS__)
 
-static void hc_tally(HC_Entry *tab, uint32_t *overflow, CL_Obj key, uint8_t kind,
-                     uint32_t size)
+static void hc_tally(HC_Entry *tab, uint32_t n_keys, uint32_t *overflow,
+                     CL_Obj key, uint8_t kind, uint32_t size)
 {
-    uint32_t i = ((key >> 3) * 2654435761u) & (HC_KEYS - 1), probes;
-    for (probes = 0; probes < HC_KEYS; probes++, i = (i + 1) & (HC_KEYS - 1)) {
+    uint32_t i = ((key >> 3) * 2654435761u) & (n_keys - 1), probes;
+    for (probes = 0; probes < n_keys; probes++, i = (i + 1) & (n_keys - 1)) {
         /* kind == 0 (TYPE_CONS) marks an empty slot; key 0 is CL_NIL and
          * is a legitimate key (struct with NIL type_desc). */
         if (tab[i].kind == 0) {
@@ -943,6 +950,7 @@ char *cl_gc_heap_census(int top_n)
     uint32_t counts[CL_TYPE_MAX + 1], bytes[CL_TYPE_MAX + 1];
     uint32_t off, n_dead = 0, dead_bytes = 0, overflow = 0;
     uint32_t sym_uninterned = 0, live_objs = 0, live_bytes = 0;
+    uint32_t n_keys = HC_KEYS_MIN;
     HC_Entry *tab;
     HC_Single vecs[HC_SINGLES], hts[HC_SINGLES];
     int order[CL_TYPE_MAX + 1];
@@ -953,14 +961,17 @@ char *cl_gc_heap_census(int top_n)
 
     rep.buf = (char *)platform_alloc(HC_REPORT_CAP);
     rep.len = 0;
-    tab = (HC_Entry *)platform_alloc(HC_KEYS * sizeof(HC_Entry));
+    /* Sized before the collection, so from at least as much as survives it. */
+    while (n_keys < HC_KEYS_MAX && n_keys < cl_heap.bump / HC_BYTES_PER_KEY)
+        n_keys <<= 1;
+    tab = (HC_Entry *)platform_alloc(n_keys * sizeof(HC_Entry));
     if (!rep.buf || !tab) {
         if (tab) platform_free(tab);
         if (rep.buf) platform_free(rep.buf);
         return NULL;
     }
     rep.buf[0] = '\0';
-    memset(tab, 0, HC_KEYS * sizeof(HC_Entry));
+    memset(tab, 0, n_keys * sizeof(HC_Entry));
     memset(counts, 0, sizeof(counts));
     memset(bytes, 0, sizeof(bytes));
     memset(vecs, 0, sizeof(vecs));
@@ -992,10 +1003,10 @@ char *cl_gc_heap_census(int top_n)
         live_bytes += size;
         switch (type) {
         case TYPE_STRUCT:
-            hc_tally(tab, &overflow, ((CL_Struct *)hp)->type_desc, TYPE_STRUCT, size);
+            hc_tally(tab, n_keys, &overflow, ((CL_Struct *)hp)->type_desc, TYPE_STRUCT, size);
             break;
         case TYPE_CLOSURE:
-            hc_tally(tab, &overflow, ((CL_Closure *)hp)->bytecode, TYPE_CLOSURE, size);
+            hc_tally(tab, n_keys, &overflow, ((CL_Closure *)hp)->bytecode, TYPE_CLOSURE, size);
             break;
         case TYPE_SYMBOL:
             if (CL_NULL_P(((CL_Symbol *)hp)->package)) sym_uninterned++;
@@ -1033,12 +1044,12 @@ char *cl_gc_heap_census(int top_n)
     hc_say("  symbols without a home package: %lu\n", (unsigned long)sym_uninterned);
 
     /* Structures / instances and closures, largest first. */
-    qsort(tab, HC_KEYS, sizeof(HC_Entry), hc_by_bytes);
+    qsort(tab, n_keys, sizeof(HC_Entry), hc_by_bytes);
     for (j = 0; j < 2; j++) {
         uint8_t kind = j == 0 ? TYPE_STRUCT : TYPE_CLOSURE;
         hc_say(j == 0 ? "\nstructures and instances by type (top %d):\n"
                       : "\nclosures by function (top %d):\n", top_n);
-        for (i = 0, shown = 0; i < HC_KEYS && shown < top_n; i++) {
+        for (i = 0, shown = 0; (uint32_t)i < n_keys && shown < top_n; i++) {
             char nb[96];
             if (tab[i].kind == 0) break;
             if (tab[i].kind != kind) continue;

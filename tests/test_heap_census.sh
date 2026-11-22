@@ -107,5 +107,31 @@ for g in 1 0; do
     check_contains "gengc=$g: a float TOP is a type error" "HC-BAD 2.0 TYPE-ERROR" "$out"
 done
 
+# A kind that first shows up after thousands of other kinds is still named:
+# the tally table grows with the heap.  (Found 2026-11-22: a fixed 8192
+# slots were taken by the closures of a big image's libraries, and the
+# structures a leak was made of read "not tallied: table full".)
+if [ "${AMILISP_GC_STRESS:-0}" = 1 ]; then N_KINDS=40; else N_KINDS=12000; fi
+cat > "$WORK/hk.lisp" <<EOF
+(defparameter *n-kinds* $N_KINDS)
+EOF
+cat >> "$WORK/hk.lisp" <<'EOF'
+(defvar *kinds* nil)
+(dotimes (i *n-kinds*) (push (eval (list 'lambda '() i)) *kinds*))
+(defstruct hk-late a)
+(defvar *late* nil)
+(dotimes (i 5) (push (make-hk-late :a i) *late*))
+(format t "~&HK-KINDS ~A~%" (length *kinds*))
+(format t "~&HK-REPORT~%~A~&HK-DONE~%" (ext:%heap-census 100))
+EOF
+out=$("$AMILISP" --no-userinit --non-interactive --heap 32M --load "$WORK/hk.lisp" </dev/null 2>&1)
+check_contains "many kinds: the script ran to the end" "HK-DONE" "$out"
+check_contains "many kinds: a late structure type is named" "        5  HK-LATE" "$out"
+total=$((total + 1))
+case "$out" in
+    *"table full"*) echo "  FAIL  many kinds: nothing is left untallied"; failed=$((failed + 1)) ;;
+    *) echo "  ok  many kinds: nothing is left untallied"; passed=$((passed + 1)) ;;
+esac
+
 echo "test_heap_census: $passed/$total passed"
 [ "$failed" -eq 0 ]
