@@ -6039,6 +6039,35 @@ y" 1))
       (decode-universal-time (encode-universal-time 33 22 11 29 2 2000 0) 0)
     (list s mi h d mo y)))
 
+; an omitted time zone is the LOCAL zone (CLHS 25.1.4.1), not UTC: encode
+; undoes decode, the zone returned is a rational number of hours west of
+; Greenwich, and decoding with that zone gives the same wall clock.  On
+; AmigaOS the zone is Locale prefs' GMT offset and DST-P is always NIL (the
+; user moves the clock).
+(check "local-zone-roundtrip" 3991550000
+  (multiple-value-bind (s mi h d mo y) (decode-universal-time 3991550000)
+    (encode-universal-time s mi h d mo y)))
+(check "local-zone-is-rational" t
+  (let ((tz (nth 8 (multiple-value-list (decode-universal-time 3991550000)))))
+    (and (rationalp tz) (<= -24 tz 24))))
+(check "local-zone-same-wall-clock" t
+  (multiple-value-bind (s mi h d mo y dow dst tz) (decode-universal-time 3991550000)
+    (declare (ignore dow))
+    (equal (list s mi h d mo y)
+           (multiple-value-bind (s mi h d mo y)
+               (decode-universal-time (+ 3991550000 (if dst 3600 0)) tz)
+             (list s mi h d mo y)))))
+#+amigaos
+(check "local-zone-amiga-no-dst" nil
+  (nth 7 (multiple-value-list (decode-universal-time 3991550000))))
+; an explicit zone never reports daylight saving and is echoed back
+(check "explicit-zone-decode" (list 0 30 5 27 6 2026 5 nil -11/2)
+  (multiple-value-list (decode-universal-time 3991507200 -11/2)))
+; GET-DECODED-TIME is the local decode of GET-UNIVERSAL-TIME (same zone)
+(check "get-decoded-time-local-zone" t
+  (equal (nth 8 (multiple-value-list (get-decoded-time)))
+         (nth 8 (multiple-value-list (decode-universal-time (get-universal-time))))))
+
 ; get-decoded-time returns 9 values
 (check "get-decoded-time-count" 9 (length (multiple-value-list (get-decoded-time))))
 

@@ -6571,6 +6571,30 @@ check_contains "adjustable bit vector grows intact under GC stress" \
 check_absent   "no corruption in bit-vector growth under stress" \
     "Unbound variable\|Undefined\|type 0\|corrupted\|not of type" "$out"
 
+# --- The local time zone under GC stress --------------------------------------
+# DECODE-/ENCODE-UNIVERSAL-TIME without a zone ask the system for the local
+# offset (amilisp::%local-time-offset, two values) between bignum and ratio
+# arithmetic on the universal time; whatever the zone of this machine, a
+# compaction at every allocation must leave the round trip intact.
+cat > "$WORK/localzone.lisp" <<'EOF'
+(let ((ok t))
+  (dolist (ut '(3991550000 3975000000 4102444800))
+    (multiple-value-bind (s mi h d mo y dow dst tz) (decode-universal-time ut)
+      (declare (ignore dow))
+      (unless (and (= ut (encode-universal-time s mi h d mo y))
+                   (rationalp tz)
+                   (equal (list s mi h d mo y)
+                          (multiple-value-bind (s mi h d mo y)
+                              (decode-universal-time (+ ut (if dst 3600 0)) tz)
+                            (list s mi h d mo y))))
+        (setf ok nil))))
+  (format t "LOCALZONE:~A:~A~%" ok (length (multiple-value-list (get-decoded-time)))))
+EOF
+out=$(run_stress "$WORK/localzone.lisp")
+check_contains "local-zone decode/encode round trip under GC stress" "LOCALZONE:T:9" "$out"
+check_absent   "no corruption in local-zone time functions under stress" \
+    "Unbound variable\|Undefined\|type 0\|corrupted\|not of type" "$out"
+
 echo ""
 echo "$passed passed, $failed failed, $total total"
 [ "$failed" -eq 0 ]

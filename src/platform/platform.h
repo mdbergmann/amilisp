@@ -383,6 +383,13 @@ uint64_t platform_time_us(void);
 uint32_t platform_run_time_ms(void);
 void     platform_sleep_ms(uint32_t milliseconds);
 uint32_t platform_universal_time(void); /* Seconds since 1900-01-01 00:00:00 UTC */
+/* The local time zone at UNIVERSAL_TIME (seconds since 1900-01-01 UTC):
+ * returns how many seconds local wall-clock time is EAST of UTC at that
+ * moment, daylight saving included, and sets *DST_OUT to 1 when daylight
+ * saving is in effect then.  0 / no DST when the system cannot say.
+ * AmigaOS has one fixed offset (locale.library, Locale prefs) and no DST
+ * rules: the user moves the clock, so *DST_OUT is always 0 there. */
+int32_t  platform_local_time_offset(uint64_t universal_time, int *dst_out);
 
 /* File system operations */
 int      platform_file_exists(const char *path);

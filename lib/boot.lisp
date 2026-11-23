@@ -2151,10 +2151,30 @@ when the param has no explicit default.  CL spec 3.4.6 requires this."
 
 ;; --- Time functions (Step 10) ---
 
+;; CLHS 25.1.4.1/.2: a time zone is hours WEST of Greenwich, and an omitted
+;; one means the local zone with daylight saving applied.  The system's zone
+;; at a given universal time comes from amilisp::%local-time-offset as
+;; seconds EAST of UTC, daylight saving included, plus a DST flag (host:
+;; localtime, so the zone's rules for that date; AmigaOS: the one fixed
+;; offset of Locale prefs, never DST).
+(defun amilisp::%local-zone (universal-time)
+  "Seconds local time is east of UTC at UNIVERSAL-TIME, and whether DST holds."
+  ;; Two fixnum halves; clamped to what the builtin takes (year ~2.2 million).
+  (let ((ut (max 0 (min universal-time 70368744177663))))
+    (amilisp::%local-time-offset (ash ut -16) (logand ut 65535))))
+
 (defun decode-universal-time (universal-time &optional time-zone)
-  "Decode universal time into 9 values: sec min hour date month year dow dst tz"
-  (let* ((tz (or time-zone 0))
-         (adjusted (- universal-time (* tz 3600)))
+  "Decode universal time into 9 values: sec min hour date month year dow dst tz.
+Without TIME-ZONE the local zone applies, daylight saving included."
+  (let* ((east 0)
+         (dst nil)
+         (tz (if time-zone
+                 (progn (setq east (- (* time-zone 3600))) time-zone)
+                 (multiple-value-bind (e d) (amilisp::%local-zone universal-time)
+                   (setq east e dst d)
+                   ;; The zone reported is the one without daylight saving.
+                   (/ (- (if d 3600 0) e) 3600))))
+         (adjusted (+ universal-time east))
          ;; Seconds within the day
          (day-seconds (mod adjusted 86400))
          (total-days (truncate adjusted 86400))
@@ -2194,12 +2214,12 @@ when the param has no explicit default.  CL spec 3.4.6 requires this."
           (return))
         (setq remaining-days (- remaining-days md))
         (setq month (+ month 1))))
-    (values second minute hour date month year dow nil tz)))
+    (values second minute hour date month year dow dst tz)))
 
 (defun encode-universal-time (second minute hour date month year &optional time-zone)
-  "Encode time components into universal time."
-  (let* ((tz (or time-zone 0))
-         ;; Count days from 1900-01-01 to year-01-01
+  "Encode time components into universal time.
+Without TIME-ZONE they are local time, daylight saving included."
+  (let* (;; Count days from 1900-01-01 to year-01-01
          (y (- year 1900))
          (total-days (+ (* y 365)
                         (truncate (+ y 3) 4)        ; leap years (every 4)
@@ -2213,7 +2233,16 @@ when the param has no explicit default.  CL spec 3.4.6 requires this."
                          '(0 31 60 91 121 152 182 213 244 274 305 335)
                          '(0 31 59 90 120 151 181 212 243 273 304 334))))
     (setq total-days (+ total-days (nth (- month 1) month-days) (- date 1)))
-    (+ (* total-days 86400) (* hour 3600) (* minute 60) second (* tz 3600))))
+    ;; NAIVE reads the components as UTC.
+    (let ((naive (+ (* total-days 86400) (* hour 3600) (* minute 60) second)))
+      (if time-zone
+          (+ naive (* time-zone 3600))
+          ;; The offset depends on the instant we are solving for: take it
+          ;; at NAIVE, and once more at the result -- they differ only
+          ;; within a zone offset of a daylight saving switch.
+          (let* ((east (amilisp::%local-zone naive))
+                 (east2 (amilisp::%local-zone (- naive east))))
+            (- naive east2))))))
 
 (defun get-decoded-time ()
   "Return the current time decoded into 9 values."

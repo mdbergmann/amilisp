@@ -897,6 +897,38 @@ uint32_t platform_universal_time(void)
     return (uint32_t)((unsigned long)t + 2208988800UL);
 }
 
+/* Seconds from 1970-01-01 00:00:00 to the civil date and time in TM, read
+ * as if it were UTC (timegm without the non-standard function). */
+static int64_t tm_as_utc_seconds(const struct tm *tm)
+{
+    int64_t y = (int64_t)tm->tm_year + 1900;
+    int64_t m = tm->tm_mon + 1;
+    int64_t era, yoe, doy, doe, days;
+    if (m <= 2) y--;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + tm->tm_mday - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    days = era * 146097 + doe - 719468;
+    return days * 86400 + (int64_t)tm->tm_hour * 3600
+           + (int64_t)tm->tm_min * 60 + tm->tm_sec;
+}
+
+int32_t platform_local_time_offset(uint64_t universal_time, int *dst_out)
+{
+    /* The offset is what the local broken-down time reads as UTC seconds,
+     * minus the instant itself: no tm_gmtoff (not in POSIX), and the zone's
+     * rules for that date apply rather than today's. */
+    int64_t unix_secs = (int64_t)universal_time - (int64_t)2208988800UL;
+    time_t t = (time_t)unix_secs;
+    struct tm tm;
+    if (dst_out) *dst_out = 0;
+    if ((int64_t)t != unix_secs) return 0;      /* out of time_t's range */
+    if (localtime_s(&tm, &t) != 0) return 0; /* also: before 1970 */
+    if (dst_out) *dst_out = tm.tm_isdst > 0;
+    return (int32_t)(tm_as_utc_seconds(&tm) - unix_secs);
+}
+
 int platform_file_exists(const char *path)
 {
     struct stat st;

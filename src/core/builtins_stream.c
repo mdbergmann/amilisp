@@ -1313,6 +1313,28 @@ static CL_Obj bi_get_universal_time(CL_Obj *args, int n)
     return cl_bignum_from_uint32(ut);
 }
 
+/* (amilisp::%local-time-offset hi lo) => seconds-east, dst-p
+ * The local zone at universal time HI*65536+LO (two fixnums: a universal
+ * time is a bignum on this 32-bit object model).  The default zone of
+ * DECODE-UNIVERSAL-TIME / ENCODE-UNIVERSAL-TIME in boot.lisp. */
+static CL_Obj bi_local_time_offset(CL_Obj *args, int n)
+{
+    uint64_t ut;
+    int dst = 0;
+    int32_t east;
+    CL_UNUSED(n);
+    if (!CL_FIXNUM_P(args[0]) || !CL_FIXNUM_P(args[1])
+        || CL_FIXNUM_VAL(args[0]) < 0 || CL_FIXNUM_VAL(args[1]) < 0)
+        cl_error(CL_ERR_TYPE, "%LOCAL-TIME-OFFSET: arguments must be non-negative fixnums");
+    ut = (uint64_t)(uint32_t)CL_FIXNUM_VAL(args[0]) * 65536u
+         + (uint32_t)CL_FIXNUM_VAL(args[1]);
+    east = platform_local_time_offset(ut, &dst);
+    cl_mv_values[0] = CL_MAKE_FIXNUM(east);
+    cl_mv_values[1] = dst ? CL_T : CL_NIL;
+    cl_mv_count = 2;
+    return cl_mv_values[0];
+}
+
 /* --- File system functions (Step 10) --- */
 
 /* If RESOLVED (length RLEN, capacity BUFSIZE) names a directory on disk and
@@ -2227,6 +2249,7 @@ void cl_builtins_stream_init(void)
 
     /* Step 10: Time and file system */
     defun("GET-UNIVERSAL-TIME", bi_get_universal_time, 0, 0);
+    cl_register_builtin("%LOCAL-TIME-OFFSET", bi_local_time_offset, 2, 2, cl_package_amilisp);
     defun("TRUENAME", bi_truename, 1, 1);
     defun("PROBE-FILE", bi_probe_file, 1, 1);
     defun("DELETE-FILE", bi_delete_file, 1, 1);

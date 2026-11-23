@@ -814,17 +814,62 @@ void platform_sleep_ms(uint32_t milliseconds)
     }
 }
 
+/* The Amiga clock and every file datestamp run in LOCAL time; the zone is
+ * the one fixed figure in Locale prefs (loc_GMTOffset, minutes WEST of
+ * GMT).  Returns it in seconds west, 0 when locale.library is not there.
+ * The library is opened and closed per call into a local base (the inline
+ * stubs take whatever `LocaleBase' is in scope), so there is no base to
+ * share between threads or to hand back at exit; opening a library that
+ * is already in memory is a list walk.  A failed open is remembered, so a
+ * system without the library does not go to disk on every call. */
+#define __NOLIBBASE__
+#include <libraries/locale.h>
+#include <proto/locale.h>
+#undef __NOLIBBASE__
+
+static int32_t amiga_gmt_offset_west_secs(void)
+{
+    static int no_locale = 0;
+    struct Library *LocaleBase;
+    struct Locale *loc;
+    int32_t west = 0;
+
+    if (no_locale) return 0;
+    LocaleBase = OpenLibrary((CONST_STRPTR)"locale.library", 38);
+    if (LocaleBase == NULL) { no_locale = 1; return 0; }
+    loc = OpenLocale(NULL);
+    if (loc) {
+        west = (int32_t)loc->loc_GMTOffset * 60;
+        CloseLocale(loc);
+    }
+    CloseLibrary(LocaleBase);
+    /* Nothing on Earth is more than 14 hours off; a figure beyond that is
+     * a broken prefs file, and trusting it would move every date. */
+    if (west < -14 * 3600 || west > 14 * 3600) west = 0;
+    return west;
+}
+
+/* Local seconds since the Amiga epoch -> CL universal time (UTC).
+ * AmigaOS epoch: 1978-01-01 00:00:00, CL epoch: 1900-01-01 00:00:00;
+ * 78 years with 19 leap years = 28489 days = 2461449600 seconds. */
+static uint32_t amiga_local_secs_to_universal(uint32_t amiga_secs)
+{
+    return amiga_secs + 2461449600UL + (uint32_t)amiga_gmt_offset_west_secs();
+}
+
 uint32_t platform_universal_time(void)
 {
-    /* AmigaOS epoch: 1978-01-01 00:00:00 UTC
-     * CL universal time epoch: 1900-01-01 00:00:00 UTC
-     * Difference: 78 years = 2461449600 seconds
-     *   (1900-1978: 78 years, 19 leap years: 78*365 + 19 = 28489 days * 86400) */
     struct DateStamp ds;
-    uint32_t amiga_secs;
     DateStamp(&ds);
-    amiga_secs = (uint32_t)(ds.ds_Days * 86400UL + ds.ds_Minute * 60UL + ds.ds_Tick / 50UL);
-    return amiga_secs + 2461449600UL;
+    return amiga_local_secs_to_universal(
+        (uint32_t)(ds.ds_Days * 86400UL + ds.ds_Minute * 60UL + ds.ds_Tick / 50UL));
+}
+
+int32_t platform_local_time_offset(uint64_t universal_time, int *dst_out)
+{
+    (void)universal_time;
+    if (dst_out) *dst_out = 0;
+    return -amiga_gmt_offset_west_secs();
 }
 
 int platform_file_exists(const char *path)
@@ -901,7 +946,7 @@ uint32_t platform_file_mtime(const char *path)
                 uint32_t amiga_secs = (uint32_t)(fib->fib_Date.ds_Days * 86400UL
                     + fib->fib_Date.ds_Minute * 60UL
                     + fib->fib_Date.ds_Tick / 50UL);
-                result = amiga_secs + 2461449600UL;
+                result = amiga_local_secs_to_universal(amiga_secs);
             }
             FreeVec(fib);
         }
