@@ -777,25 +777,86 @@ long platform_file_length(PlatformFile fh)
     return -1;
 }
 
-uint64_t platform_time_ms64(void)
+/* A reading less than this far behind the previous one is not a clock step:
+ * see platform_time_ms64. */
+#define CLOCK_STEP_MIN_MS 1000u
+
+static uint64_t amiga_datestamp_ms(void)
 {
-    static uint64_t last_raw, offset;
     struct DateStamp ds;
-    uint64_t now;
-    /* DateStamp is the settable wall clock (SetClock, NTP, Time prefs), so a
-     * backward step is absorbed.  Reading and bookkeeping share one Forbid():
-     * a task preempted between them would hand in a reading older than
-     * another task's and look like a step. */
-    Forbid();
     DateStamp(&ds);
     /* ds_Days: days since 1978-01-01, ds_Minute: minutes since midnight,
      * ds_Tick: 1/50s ticks since the last minute.  The day count is what
      * keeps the clock from falling back to 0 at midnight. */
-    now = platform_clock_absorb(
-        (uint64_t)(uint32_t)ds.ds_Days * 86400000u
-            + (uint64_t)((uint32_t)ds.ds_Minute * 60000UL
-                         + (uint32_t)ds.ds_Tick * 20UL),
-        &last_raw, &offset);
+    return (uint64_t)(uint32_t)ds.ds_Days * 86400000u
+        + (uint64_t)((uint32_t)ds.ds_Minute * 60000UL
+                     + (uint32_t)ds.ds_Tick * 20UL);
+}
+
+uint64_t platform_time_ms64(void)
+{
+    static volatile uint64_t last_raw, offset;
+    static volatile uint32_t steps;     /* backward steps absorbed so far */
+    uint32_t seen;
+    uint64_t raw, last, now;
+
+    /* DateStamp is the settable wall clock (SetClock, NTP, Time prefs), so a
+     * backward step is absorbed.
+     *
+     * The common path is deliberately NOT under Forbid()/Permit(): this is
+     * read on every lock wait, callback entry and GC phase, and a Permit()
+     * here is a reschedule point in all of them.  So a task can be preempted
+     * between DateStamp() and the bookkeeping and then hold a reading older
+     * than another task's.  A reading less than CLOCK_STEP_MIN_MS behind is
+     * therefore ignored: it changes nothing, and the clock stands still until
+     * the readings catch up (a real step that small costs that pause).
+     *
+     * OPEN BUG, only avoided here, not fixed: with the whole body under
+     * Forbid()/Permit() the FS-UAE suite (make -f Makefile.cross test-amiga)
+     * hung in its restored-image leg in 2 of 2 runs; without the pair, 3 of 3
+     * passed.  The pair cannot deadlock by itself, so there is a timing race
+     * elsewhere: thread churn + hook callbacks from a restored image, test
+     * callback-on-worker-thread-under-thread-churn.  To reproduce, put the
+     * pair back around the common path and run that leg. */
+    seen = steps;
+    raw = amiga_datestamp_ms();
+    last = last_raw;
+    /* The high words must match, so that last_raw's changes only under
+     * Forbid(): a half-stored value would read 49.7 days ahead and pass for
+     * a step.  What stays open: a task preempted between the test of steps
+     * and the store, with a real step absorbed in that gap, leaves a
+     * pre-step last_raw behind and the step is added a second time (the
+     * clock jumps ahead once; it still never goes back). */
+    if (raw + CLOCK_STEP_MIN_MS > last
+        && (uint32_t)(raw >> 32) == (uint32_t)(last >> 32)) {
+        /* steps unchanged: no step was absorbed since before the reading, so
+         * it may be stored.  Checked again after the sum, which another task
+         * could have changed half way through our two 32-bit loads. */
+        if (steps == seen) {
+            if (raw > last)
+                last_raw = raw;
+            else
+                raw = last;
+            now = raw + offset;
+            if (steps == seen)
+                return now;
+        }
+    }
+
+    /* A step, or one raced us (rare).  Serialise, and read the clock again:
+     * the reading above may only be stale. */
+    Forbid();
+    raw = amiga_datestamp_ms();
+    last = last_raw;
+    if (raw + CLOCK_STEP_MIN_MS <= last) {
+        steps++;
+        now = platform_clock_absorb(raw, (uint64_t *)&last_raw,
+                                    (uint64_t *)&offset);
+    } else {
+        if (raw > last)
+            last_raw = raw;
+        now = last_raw + offset;
+    }
     Permit();
     return now;
 }
