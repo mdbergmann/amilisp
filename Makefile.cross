@@ -381,6 +381,13 @@ verify-amiga:
 		echo "=== Amiga verification FAILED (small-stack start: the main stack swap) ==="; \
 		exit 1; \
 	fi
+	@# Wedge-diagnostic leg (tests/amiga/wedge-check.lisp): a silent run and
+	@# a spin inside Forbid() must both be written down by AMILISP_WEDGE_DIAG.
+	@if ! grep -q "WEDGE-DIAG-PASSED" build/amiga/test-results.log; then \
+		echo "=== Amiga verification FAILED (wedge diagnostic) ==="; \
+		[ -f build/amiga/wedge-check.log ] && cat build/amiga/wedge-check.log; \
+		exit 1; \
+	fi
 	@# Workbench-start leg (tests/amiga/wb-check.lisp via wbrun): tool types
 	@# as options, the project as EXT:*COMMAND-LINE-ARGS*, the WINDOW console.
 	@if ! grep -q "WORKBENCH-START-PASSED" build/amiga/test-results.log; then \

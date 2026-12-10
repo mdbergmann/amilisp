@@ -31,8 +31,9 @@ SENTINEL_GRACE="${SENTINEL_GRACE:-30}"  # wait this long for UAEquit after the m
 STALL_TIMEOUT="${STALL_TIMEOUT:-600}"   # 10 min with no new log output
 HARD_TIMEOUT="${HARD_TIMEOUT:-1800}"    # 30 min absolute ceiling
 
+WEDGE_LOG=build/amiga/wedge.log
 mkdir -p build/amiga
-rm -f "$LOG"
+rm -f "$LOG" "$WEDGE_LOG" "$WEDGE_LOG.uaem"
 # A leftover boot-override (from an aborted run-amiga.sh session) would
 # make call-on-ustartup run the game instead of the test suite — clear it.
 # KEEP_BOOT_OVERRIDE=1 keeps a deliberately placed one (an unattended
@@ -51,6 +52,12 @@ $(wc -l < "$LOG" | tr -d ' ') lines; last lines at kill time: ==="
 		tail -n 5 "$LOG" | sed 's/^/    /'
 	else
 		echo "=== Watchdog: $LOG does not exist — the run never wrote anything ==="
+	fi
+	# The suite runs with AMILISP_WEDGE_DIAG armed (call-on-ustartup): a
+	# process that went silent wrote down what its tasks were doing.
+	if [ -f "$WEDGE_LOG" ]; then
+		echo "=== Watchdog: the process left a wedge dump ($WEDGE_LOG): ==="
+		cat "$WEDGE_LOG"
 	fi
 }
 

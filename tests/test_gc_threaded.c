@@ -399,6 +399,47 @@ TEST(gc_if_stale_skips_when_epoch_advanced)
  * ================================================================ */
 #endif /* CL_GC_CLASSIC */
 
+/* The wedge diagnostic's two text snapshots (AMILISP_WEDGE_DIAG on AmigaOS
+ * prints them from a watcher process): every registered thread with its GC
+ * coordination flags, the collector's counters, and never a byte past the
+ * buffer they were given. */
+TEST(wedge_snapshot_names_threads_and_heap)
+{
+    char buf[1024], small[40], num[32];
+    CL_Thread *self = cl_get_current_thread();
+    void *gcm = NULL, *lst = NULL;
+    int n;
+
+    reinit_heap(1024 * 1024);
+    cl_gc();
+
+    n = cl_thread_wedge_snapshot(buf, (int)sizeof(buf), &gcm, &lst);
+    ASSERT(n > 0 && n < (int)sizeof(buf));
+    ASSERT_EQ_INT((int)strlen(buf), n);
+    ASSERT(strstr(buf, "lisp: stw_in_progress=0 threads=1") != NULL);
+    snprintf(num, sizeof(num), "tid=%u status=", (unsigned)self->id);
+    ASSERT(strstr(buf, num) != NULL);
+    ASSERT(strstr(buf, "gc_req=0 stopped=0 safe=0") != NULL);
+    ASSERT(gcm != NULL);
+    ASSERT(lst == cl_thread_list_lock);
+    /* the out-pointers are optional */
+    ASSERT_EQ_INT(cl_thread_wedge_snapshot(buf, (int)sizeof(buf), NULL, NULL), n);
+
+    n = cl_heap_wedge_snapshot(buf, (int)sizeof(buf));
+    ASSERT(n > 0 && n < (int)sizeof(buf));
+    ASSERT_EQ_INT((int)strlen(buf), n);
+    ASSERT(strstr(buf, "heap: arena=1048576 bump=") != NULL);
+    snprintf(num, sizeof(num), "gc_count=%lu ", (unsigned long)cl_heap.gc_count);
+    ASSERT(strstr(buf, num) != NULL);
+
+    /* a buffer too small for the text is filled and terminated, not overrun */
+    memset(small, 'x', sizeof(small));
+    n = cl_heap_wedge_snapshot(small, 24);
+    ASSERT(n > 0 && n < 24);
+    ASSERT_EQ_INT((int)strlen(small), n);
+    ASSERT(small[24] == 'x');
+}
+
 TEST(gc_time_stats_and_stw_stats_accumulate)
 {
     SafeParkCtx ctx;
@@ -2023,6 +2064,7 @@ int main(void)
     RUN(gc_if_stale_single_thread_always_collects);
     RUN(gc_if_stale_skips_when_epoch_advanced);
 #endif
+    RUN(wedge_snapshot_names_threads_and_heap);
     RUN(gc_time_stats_and_stw_stats_accumulate);
     reinit_default();
 

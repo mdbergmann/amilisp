@@ -15,8 +15,13 @@
 #include <proto/dos.h>
 #include <exec/semaphores.h>
 #include <exec/tasks.h>
+#include <exec/execbase.h>     /* wedge diagnostic: task lists, nesting counts */
+#include <exec/interrupts.h>
+#include <hardware/intbits.h>
 #include <dos/dostags.h>
 #include <string.h>
+#include <stdio.h>    /* snprintf (wedge diagnostic) */
+#include <stdlib.h>   /* atol */
 
 #include "platform_amiga_ppc.h"   /* NP_Entry gate for the MorphOS PPC build */
 
@@ -226,12 +231,18 @@ int platform_thread_create(void **handle, void *(*func)(void *), void *arg,
     }
 
     at->proc = proc;
+    /* The handle goes to the caller before the child can run: once it
+     * runs it can finish, and a finished worker without a handle is one
+     * the zombie reaper frees -- the store would land in freed memory.
+     * No regression test: hitting that window needs a preemption and a
+     * reap by another thread between Permit() and the store, which a test
+     * cannot force. */
+    *handle = at;
     /* Set UserData so the child can find its AmigaThread struct */
     ((struct Task *)proc)->tc_UserData = at;
 
     Permit();  /* Now child can start and read tc_UserData safely */
 
-    *handle = at;
     return 0;
 }
 
@@ -755,3 +766,432 @@ void *platform_tls_get(void)
 {
     return FindTask(NULL)->tc_UserData;
 }
+
+/* ================================================================
+ * Wedge diagnostic (AMILISP_WEDGE_DIAG=<seconds>)
+ *
+ * A process that stops making progress on AmigaOS says nothing: Ctrl-C is
+ * polled by the VM, stderr is not captured by `>>`, and there is no
+ * debugger to attach.  With the variable set, a small watcher process
+ * notices that the runtime has written no output for that many seconds
+ * and writes what every task of this program is doing to
+ * AMILISP_WEDGE_DIAG_FILE (default T:amilisp-wedge.log): exec task state,
+ * the signals it waits for, its nesting counts, the owners of the two
+ * coordination semaphores, the Lisp-level GC flags, the saved context at
+ * tc_SPReg and every stack word that points into our code (hunk + offset,
+ * to be looked up in an unstripped build: `make -f Makefile.cross amiga
+ * STRIP=0`, m68k-amigaos-nm).  It dumps three times, so a loop shows as
+ * moving addresses and a block as identical ones.
+ *
+ * A task that spins inside Forbid() starves the watcher with everything
+ * else, so a vertical-blank interrupt server watches for that: one task
+ * running forbidden for WEDGE_FORBID_TICKS without a break is recorded
+ * from the interrupt (user stack, the exception frame's PC) and the
+ * Forbid() is then BROKEN so the watcher can write the record.  The
+ * process is not to be trusted after that line in the dump -- it was
+ * wedged, and its nesting count is now off by one.
+ *
+ * The watcher and the server run code from our seglist, so both must be
+ * gone before the program is: platform_process_exit stops them, and an
+ * atexit handler covers the exit() calls that bypass it (cl_fatal_exit,
+ * the heap and GC fatal errors).  abort() is NOT covered: with the
+ * variable set, an internal abort() can leave them running in unloaded
+ * code and take the machine down.
+ * ================================================================ */
+#ifndef PLATFORM_MORPHOS
+
+extern int cl_thread_wedge_snapshot(char *buf, int size, void **gc_mutex_out,
+                                    void **list_lock_out);
+extern int cl_heap_wedge_snapshot(char *buf, int size);
+
+volatile uint32_t platform_wedge_progress = 0;   /* bumped by console writes */
+
+#define WEDGE_MAX_TASKS   10
+#define WEDGE_STACK_BYTES 2048
+#define WEDGE_TEXT_BYTES  24000
+
+typedef struct {
+    struct Task *task;
+    char   name[24];
+    UBYTE  state;
+    BYTE   pri, td, id;
+    ULONG  sig_alloc, sig_wait, sig_recvd;
+    APTR   sp, lower, upper;
+    ULONG  nbytes;
+    UBYTE  stack[WEDGE_STACK_BYTES];
+} WedgeTask;
+
+#define WEDGE_FORBID_TICKS 250      /* 5 s of vertical blanks */
+#define WEDGE_SSP_WORDS    96
+
+/* What the interrupt server saw (wedge_vertb_c). */
+static struct {
+    struct Task *task;
+    char   name[24];
+    BYTE   td, id;
+    ULONG  usp, pc;
+    UWORD  sr;
+    ULONG  nbytes;
+    UBYTE  stack[WEDGE_STACK_BYTES];
+    UWORD  ssp[WEDGE_SSP_WORDS];
+} wedge_fb;
+static struct Interrupt wedge_int;
+static int wedge_int_added = 0;
+static struct Task *wedge_fb_task = NULL;       /* the task being timed */
+static volatile uint32_t wedge_fb_ticks = 0;
+static volatile int wedge_fb_caught = 0;        /* 1 = recorded, 2 = written */
+
+static struct Task *wedge_main_task = NULL;
+static struct Process *wedge_proc = NULL;
+static volatile int wedge_stop = 0, wedge_gone = 0;
+static uint32_t wedge_secs = 0;
+static char wedge_file[108];
+static WedgeTask *wedge_tasks = NULL;
+static char *wedge_text = NULL;
+static BPTR wedge_seglist = 0;
+
+static int wedge_ours(struct Task *t)
+{
+    const char *n = (const char *)t->tc_Node.ln_Name;
+    if (t == wedge_main_task) return 1;
+    if (!n) return 0;
+    return strncmp(n, "CL-Thread", 9) == 0 || strncmp(n, "amilisp_", 8) == 0;
+}
+
+static int wedge_collect_list(struct List *l, int n)
+{
+    struct Node *nd;
+    for (nd = l->lh_Head; nd->ln_Succ && n < WEDGE_MAX_TASKS; nd = nd->ln_Succ) {
+        struct Task *t = (struct Task *)nd;
+        WedgeTask *w;
+        ULONG avail;
+        if (!wedge_ours(t)) continue;
+        w = &wedge_tasks[n++];
+        w->task = t;
+        strncpy(w->name, t->tc_Node.ln_Name ? (const char *)t->tc_Node.ln_Name : "?",
+                sizeof(w->name) - 1);
+        w->name[sizeof(w->name) - 1] = '\0';
+        w->state = t->tc_State;
+        w->pri = t->tc_Node.ln_Pri;
+        w->td = t->tc_TDNestCnt;
+        w->id = t->tc_IDNestCnt;
+        w->sig_alloc = t->tc_SigAlloc;
+        w->sig_wait = t->tc_SigWait;
+        w->sig_recvd = t->tc_SigRecvd;
+        w->sp = t->tc_SPReg;
+        w->lower = t->tc_SPLower;
+        w->upper = t->tc_SPUpper;
+        w->nbytes = 0;
+        /* The main task may run on its swapped stack: trust tc_SPReg only
+         * when it is a plausible even address, and never read past
+         * tc_SPUpper when the pointer lies inside the task's bounds. */
+        if (w->sp && !((ULONG)w->sp & 1)) {
+            avail = WEDGE_STACK_BYTES;
+            if ((ULONG)w->sp >= (ULONG)w->lower && (ULONG)w->sp < (ULONG)w->upper
+                && (ULONG)w->upper - (ULONG)w->sp < avail)
+                avail = (ULONG)w->upper - (ULONG)w->sp;
+            memcpy(w->stack, w->sp, avail);
+            w->nbytes = avail;
+        }
+    }
+    return n;
+}
+
+/* "h<n>+<offset>" when addr lies in one of our hunks. */
+static int wedge_code_ref(ULONG addr, char *out, int size)
+{
+    BPTR seg = wedge_seglist;
+    int h = 0;
+    while (seg) {
+        ULONG *p = (ULONG *)BADDR(seg);
+        ULONG base = (ULONG)(p + 1), len = p[-1] - 8;
+        if (addr >= base && addr < base + len) {
+            snprintf(out, (size_t)size, "h%d+%lx", h, (unsigned long)(addr - base));
+            return h;
+        }
+        seg = (BPTR)p[0];
+        h++;
+    }
+    return -1;
+}
+
+static int wedge_sem(char *buf, int size, const char *name, void *handle)
+{
+    struct SignalSemaphore *s = (struct SignalSemaphore *)handle;
+    if (!s) return snprintf(buf, (size_t)size, "sem %s: none\n", name);
+    return snprintf(buf, (size_t)size, "sem %s %p: owner=%p nest=%d queue=%d\n",
+                    name, (void *)s, (void *)s->ss_Owner, (int)s->ss_NestCount,
+                    (int)s->ss_QueueCount);
+}
+
+static void wedge_dump(int round, uint32_t silent_s)
+{
+    struct ExecBase *sb = SysBase;
+    void *gcm = NULL, *lst = NULL;
+    char ref[24];
+    int n = 0, i, len = 0;
+    ULONG k;
+    BPTR fh;
+
+    Forbid();
+    Disable();
+    n = wedge_collect_list(&sb->TaskWait, n);
+    n = wedge_collect_list(&sb->TaskReady, n);
+    Enable();
+    len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len,
+                    "=== amilisp wedge dump %d: no output for %lu s; main task %p ===\n",
+                    round, (unsigned long)silent_s, (void *)wedge_main_task);
+    len += cl_thread_wedge_snapshot(wedge_text + len, WEDGE_TEXT_BYTES - len - 400,
+                                    &gcm, &lst);
+    len += cl_heap_wedge_snapshot(wedge_text + len, 1200);
+    len += wedge_sem(wedge_text + len, 200, "gc_mutex", gcm);
+    len += wedge_sem(wedge_text + len, 200, "thread_list_lock", lst);
+    Permit();
+
+    for (i = 0; i < n && len < WEDGE_TEXT_BYTES - 2200; i++) {
+        WedgeTask *w = &wedge_tasks[i];
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len,
+                        "task %p \"%s\" state=%d(%s) pri=%d td=%d id=%d "
+                        "sigalloc=%08lx sigwait=%08lx sigrecvd=%08lx sp=%p [%p..%p]\n  ctx:",
+                        (void *)w->task, w->name, (int)w->state,
+                        w->state == TS_WAIT ? "wait" : w->state == TS_READY ? "ready" : "?",
+                        (int)w->pri, (int)w->td, (int)w->id,
+                        (unsigned long)w->sig_alloc, (unsigned long)w->sig_wait,
+                        (unsigned long)w->sig_recvd, (void *)w->sp,
+                        (void *)w->lower, (void *)w->upper);
+        for (k = 0; k + 4 <= w->nbytes && k < 96; k += 4) {
+            ULONG v;
+            memcpy(&v, w->stack + k, 4);
+            len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, " %08lx",
+                            (unsigned long)v);
+        }
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "\n  code:");
+        for (k = 0; k + 4 <= w->nbytes && len < WEDGE_TEXT_BYTES - 200; k += 2) {
+            ULONG v;
+            memcpy(&v, w->stack + k, 4);
+            if (wedge_code_ref(v, ref, (int)sizeof(ref)) == 0)
+                len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, " %lu:%s",
+                                (unsigned long)k, ref);
+        }
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "\n");
+    }
+
+    fh = Open((STRPTR)wedge_file, MODE_READWRITE);
+    if (fh) {
+        Seek(fh, 0, OFFSET_END);
+        Write(fh, wedge_text, len);
+        Close(fh);
+    }
+}
+
+/* Vertical-blank server, 50 times a second, supervisor mode.  One running
+ * task that stays forbidden across WEDGE_FORBID_TICKS interrupts is a spin
+ * (a Wait() would have broken the Forbid() and changed tc_State). */
+void wedge_vertb_c(void)
+{
+    struct ExecBase *sb = SysBase;
+    struct Task *t = sb->ThisTask;
+    UWORD here;
+    UWORD *ssp = &here;
+    ULONG usp, k;
+
+    if (wedge_fb_caught)
+        return;
+    if (sb->TDNestCnt < 0 || !t || t->tc_State != TS_RUN || t != wedge_fb_task) {
+        wedge_fb_task = t;
+        wedge_fb_ticks = 0;
+        return;
+    }
+    if (wedge_fb_ticks == 0 && !wedge_ours(t)) {
+        wedge_fb_task = NULL;           /* another program's business */
+        return;
+    }
+    if (++wedge_fb_ticks < WEDGE_FORBID_TICKS)
+        return;
+
+    __asm__ volatile ("move.l usp,a0\n\tmove.l a0,%0" : "=d" (usp) : : "a0");
+    wedge_fb.task = t;
+    strncpy(wedge_fb.name, t->tc_Node.ln_Name ? (const char *)t->tc_Node.ln_Name : "?",
+            sizeof(wedge_fb.name) - 1);
+    wedge_fb.td = sb->TDNestCnt;
+    wedge_fb.id = sb->IDNestCnt;
+    wedge_fb.usp = usp;
+    wedge_fb.nbytes = 0;
+    if (usp && !(usp & 1)) {
+        memcpy(wedge_fb.stack, (void *)usp, WEDGE_STACK_BYTES);
+        wedge_fb.nbytes = WEDGE_STACK_BYTES;
+    }
+    /* The supervisor stack above us holds exec's saved registers and the
+     * exception frame: on a 68020+ a format-0 frame is SR, PC and the
+     * vector offset word, 0x006C for the level 3 autovector. */
+    wedge_fb.pc = 0;
+    wedge_fb.sr = 0;
+    for (k = 0; k < WEDGE_SSP_WORDS; k++) {
+        if ((ULONG)(ssp + k + 1) > (ULONG)sb->SysStkUpper) {
+            wedge_fb.ssp[k] = 0;
+            continue;
+        }
+        wedge_fb.ssp[k] = ssp[k];
+    }
+    for (k = 0; k + 3 < WEDGE_SSP_WORDS; k++) {
+        if (wedge_fb.ssp[k + 3] == 0x006C && !(wedge_fb.ssp[k] & 0x2000)) {
+            wedge_fb.sr = wedge_fb.ssp[k];
+            wedge_fb.pc = ((ULONG)wedge_fb.ssp[k + 1] << 16) | wedge_fb.ssp[k + 2];
+            break;
+        }
+    }
+    wedge_fb_caught = 1;
+    sb->TDNestCnt = -1;     /* let the watcher run: see the header comment */
+}
+
+/* The server proper: exec wants Z set on return to go on down the chain. */
+__asm__(
+    "\t.text\n"
+    "\t.even\n"
+    "_wedge_vertb_stub:\n"
+    "\tjsr _wedge_vertb_c\n"
+    "\tmoveq #0,d0\n"
+    "\trts\n");
+extern void wedge_vertb_stub(void);
+
+static void wedge_write_forbid_record(void)
+{
+    char ref[24];
+    int len = 0;
+    ULONG k;
+    BPTR fh;
+
+    len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len,
+                    "=== amilisp wedge dump: task %p \"%s\" ran FORBIDDEN for %d s "
+                    "without a break (td=%d id=%d); pc=%08lx sr=%04x usp=%08lx ===\n"
+                    "the diagnostic broke that Forbid() to write this: the process "
+                    "is not to be trusted from here on\n",
+                    (void *)wedge_fb.task, wedge_fb.name, WEDGE_FORBID_TICKS / 50,
+                    (int)wedge_fb.td, (int)wedge_fb.id, (unsigned long)wedge_fb.pc,
+                    (unsigned)wedge_fb.sr, (unsigned long)wedge_fb.usp);
+    if (wedge_code_ref(wedge_fb.pc, ref, (int)sizeof(ref)) >= 0)
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "  pc is %s\n", ref);
+    else
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len,
+                        "  pc is outside this program's hunks (ROM, a library, "
+                        "or JIT-compiled code)\n");
+    len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "  ssp:");
+    for (k = 0; k < WEDGE_SSP_WORDS; k++)
+        len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, " %04x",
+                        (unsigned)wedge_fb.ssp[k]);
+    len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "\n  code:");
+    for (k = 0; k + 4 <= wedge_fb.nbytes && len < WEDGE_TEXT_BYTES - 200; k += 2) {
+        ULONG v;
+        memcpy(&v, wedge_fb.stack + k, 4);
+        if (wedge_code_ref(v, ref, (int)sizeof(ref)) == 0)
+            len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, " %lu:%s",
+                            (unsigned long)k, ref);
+    }
+    len += snprintf(wedge_text + len, WEDGE_TEXT_BYTES - len, "\n");
+    fh = Open((STRPTR)wedge_file, MODE_READWRITE);
+    if (fh) {
+        Seek(fh, 0, OFFSET_END);
+        Write(fh, wedge_text, len);
+        Close(fh);
+    }
+}
+
+static void wedge_entry(void)
+{
+    uint32_t seen = platform_wedge_progress, silent = 0;
+    int round = 0;
+    while (!wedge_stop) {
+        Delay(50);
+        if (wedge_fb_caught == 1) {
+            wedge_write_forbid_record();
+            wedge_dump(0, silent);
+            wedge_fb_caught = 2;        /* once per process */
+        }
+        if (platform_wedge_progress != seen) {
+            seen = platform_wedge_progress;
+            silent = 0;
+            round = 0;
+            continue;
+        }
+        silent++;
+        if (round < 3 && silent >= wedge_secs + (uint32_t)round * 5) {
+            round++;
+            wedge_dump(round, silent);
+        }
+    }
+    Forbid();              /* falls off the end forbidden, like a worker */
+    wedge_gone = 1;
+}
+
+void platform_wedge_diag_stop(void);
+
+void platform_wedge_diag_start(void)
+{
+    static int atexit_registered = 0;
+    char buf[16];
+    struct Process *me = (struct Process *)FindTask(NULL);
+    struct CommandLineInterface *cli;
+    LONG v;
+
+    if (wedge_proc || GetVar((STRPTR)"AMILISP_WEDGE_DIAG", (STRPTR)buf, sizeof(buf), 0) <= 0)
+        return;
+    v = atol(buf);
+    wedge_secs = v >= 2 ? (uint32_t)v : 60;
+    if (GetVar((STRPTR)"AMILISP_WEDGE_DIAG_FILE", (STRPTR)wedge_file, sizeof(wedge_file), 0) <= 0)
+        strcpy(wedge_file, "T:amilisp-wedge.log");
+    /* Before anything is started: no handler, no watcher.  The stop is a
+     * no-op when nothing runs, so a second call does no harm. */
+    if (!atexit_registered) {
+        if (atexit(platform_wedge_diag_stop) != 0)
+            return;
+        atexit_registered = 1;
+    }
+    wedge_main_task = (struct Task *)me;
+    cli = (struct CommandLineInterface *)BADDR(me->pr_CLI);
+    wedge_seglist = cli ? cli->cli_Module : 0;
+    wedge_tasks = (WedgeTask *)AllocVec(sizeof(WedgeTask) * WEDGE_MAX_TASKS, MEMF_CLEAR);
+    wedge_text = (char *)AllocVec(WEDGE_TEXT_BYTES, MEMF_CLEAR);
+    if (!wedge_tasks || !wedge_text) {
+        FreeVec(wedge_tasks); FreeVec(wedge_text);
+        wedge_tasks = NULL; wedge_text = NULL;
+        return;
+    }
+    wedge_stop = 0;
+    wedge_gone = 0;
+    wedge_proc = CreateNewProcTags(NP_Entry, (ULONG)wedge_entry,
+                                   NP_StackSize, 16384,
+                                   NP_Priority, 2,
+                                   NP_Name, (ULONG)"amilisp_wedge",
+                                   TAG_DONE);
+    if (!wedge_proc) {
+        FreeVec(wedge_tasks); FreeVec(wedge_text);
+        wedge_tasks = NULL; wedge_text = NULL;
+        return;
+    }
+    wedge_fb_caught = 0;
+    wedge_fb_ticks = 0;
+    wedge_int.is_Node.ln_Type = NT_INTERRUPT;
+    wedge_int.is_Node.ln_Pri = -60;
+    wedge_int.is_Node.ln_Name = (char *)"amilisp_wedge";
+    wedge_int.is_Data = NULL;
+    wedge_int.is_Code = (void (*)(void))wedge_vertb_stub;
+    AddIntServer(INTB_VERTB, &wedge_int);
+    wedge_int_added = 1;
+}
+
+void platform_wedge_diag_stop(void)
+{
+    if (!wedge_proc) return;
+    if (wedge_int_added) {
+        RemIntServer(INTB_VERTB, &wedge_int);
+        wedge_int_added = 0;
+    }
+    wedge_stop = 1;
+    while (!wedge_gone)
+        Delay(5);
+    wedge_proc = NULL;
+    FreeVec(wedge_tasks); FreeVec(wedge_text);
+    wedge_tasks = NULL; wedge_text = NULL;
+}
+
+#endif /* !PLATFORM_MORPHOS */

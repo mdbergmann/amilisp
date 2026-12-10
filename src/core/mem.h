@@ -237,6 +237,10 @@ void cl_gc_offheap_stats(uint32_t *bytes, uint32_t *count);
 /* Signal a storage error without allocating (safe when heap is exhausted) */
 void cl_storage_error(const char *fmt, ...);
 
+/* Wedge diagnostic: the collector's counters as text (see
+ * cl_thread_wedge_snapshot in thread.h).  Returns the characters written. */
+int cl_heap_wedge_snapshot(char *buf, int size);
+
 /* Allocate a heap object (triggers GC if needed) */
 void *cl_alloc(uint8_t type, uint32_t size);
 

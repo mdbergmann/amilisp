@@ -794,6 +794,53 @@ void *cl_alloc(uint8_t type, uint32_t size)
     return ptr;
 }
 
+/* Wedge diagnostic (AMILISP_WEDGE_DIAG): the collector's counters as text,
+ * read without a lock by a watcher that has stopped every other task.  Two
+ * dumps a few seconds apart show the rate: a GC storm reads as cycles and
+ * compactions racing ahead while `consed` stands still. */
+static char *wedge_buf;
+static int   wedge_len, wedge_cap;
+static void wedge_out(const char *s)
+{
+    int n = (int)strlen(s);
+    if (n > wedge_cap - wedge_len - 1) n = wedge_cap - wedge_len - 1;
+    if (n > 0) { memcpy(wedge_buf + wedge_len, s, (size_t)n); wedge_len += n; }
+    wedge_buf[wedge_len] = '\0';
+}
+
+int cl_heap_wedge_snapshot(char *buf, int size)
+{
+    extern uint32_t gc_last_compact_cycle;
+    extern int gc_compact_pending;
+    char line[256];
+    if (size <= 0) return 0;
+    wedge_buf = buf; wedge_len = 0; wedge_cap = size;
+    snprintf(line, sizeof(line),
+             "heap: arena=%lu bump=%lu allocated=%lu consed=%lu gc_count=%lu "
+             "compactions=%lu last_compact_cycle=%lu compact_pending=%d "
+             "fwd_fail_bump=%lu\n",
+             (unsigned long)cl_heap.arena_size, (unsigned long)cl_heap.bump,
+             (unsigned long)cl_heap.total_allocated,
+             (unsigned long)cl_heap.total_consed,
+             (unsigned long)cl_heap.gc_count,
+             (unsigned long)cl_heap.compact_count,
+             (unsigned long)gc_last_compact_cycle, gc_compact_pending,
+             (unsigned long)gc_fwd_fail_bump);
+    wedge_out(line);
+#ifdef CL_GC_CLASSIC
+    /* Not gcb_stats_report: its free-list walk takes alloc_mutex.  The
+     * watcher calls us under Forbid(), so waiting for that lock would
+     * break the Forbid(), and a wedged owner would block the watcher with
+     * nothing written.  Report only what a plain read gives. */
+    snprintf(line, sizeof(line), "Classic: %lu probe steps\n",
+             (unsigned long)cl_heap.freelist_steps);
+    wedge_out(line);
+#else
+    gcb_stats_report(wedge_out);    /* Immix: plain reads, no lock */
+#endif
+    return wedge_len;
+}
+
 /* --- Collection entry points (backend-neutral wrappers) --- */
 
 uint64_t gc_stop_world_timed(int multithread)

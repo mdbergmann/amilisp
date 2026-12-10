@@ -39,9 +39,18 @@ void platform_free(void *ptr)
     }
 }
 
+#ifndef PLATFORM_MORPHOS
+extern volatile uint32_t platform_wedge_progress;   /* platform_thread_amiga.c */
+extern void platform_wedge_diag_start(void);
+extern void platform_wedge_diag_stop(void);
+#endif
+
 void platform_write_string(const char *str)
 {
     BPTR out = Output();
+#ifndef PLATFORM_MORPHOS
+    platform_wedge_progress++;
+#endif
     if (out) {
         Write(out, (APTR)str, strlen(str));
     }
@@ -811,13 +820,15 @@ uint64_t platform_time_ms64(void)
      * therefore ignored: it changes nothing, and the clock stands still until
      * the readings catch up (a real step that small costs that pause).
      *
-     * OPEN BUG, only avoided here, not fixed: with the whole body under
-     * Forbid()/Permit() the FS-UAE suite (make -f Makefile.cross test-amiga)
-     * hung in its restored-image leg in 2 of 2 runs; without the pair, 3 of 3
-     * passed.  The pair cannot deadlock by itself, so there is a timing race
-     * elsewhere: thread churn + hook callbacks from a restored image, test
-     * callback-on-worker-thread-under-thread-churn.  To reproduce, put the
-     * pair back around the common path and run that leg. */
+     * History (2026-12-10): with the whole body under Forbid()/Permit() the
+     * FS-UAE suite stopped in the restored-image leg in 2 of 2 runs, once in
+     * the middle of a line of output, 300 s of silence both times.  That
+     * was read as "the pair exposes a race".  It did not hold: the same
+     * commit rebuilt (663ca149) then passed the whole gate, as did 6 more
+     * runs of that leg and 250 rounds of the thread-churn test with the
+     * pair in place.  What stopped those two runs is not known; the suite
+     * runs with AMILISP_WEDGE_DIAG armed since (platform_thread_amiga.c),
+     * so the next stop writes down what every task was doing. */
     seen = steps;
     raw = amiga_datestamp_ms();
     last = last_raw;
@@ -3618,6 +3629,9 @@ void platform_init(void)
     /* dos.library is auto-opened by startup */
     platform_fpu_setup();
     platform_mutex_init(&reactor_init_mutex);
+#ifndef PLATFORM_MORPHOS
+    platform_wedge_diag_start();
+#endif
 }
 
 void platform_shutdown(void)
@@ -3838,6 +3852,9 @@ int platform_run_main(int (*fn)(int, char **), int argc, char **argv)
 void platform_process_exit(int code)
 {
     fflush(NULL);
+#ifndef PLATFORM_MORPHOS
+    platform_wedge_diag_stop();     /* its code is ours: gone before we are */
+#endif
     wb_teardown();
 #ifndef PLATFORM_MORPHOS
     if (main_stack_mem) {

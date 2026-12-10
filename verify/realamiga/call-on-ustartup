@@ -39,7 +39,16 @@ date >>build/amiga/test-results.log
 ; `-- suite-arg "two words"`: the suite checks EXT:*COMMAND-LINE-ARGS*
 ; (never loaded, whatever follows --); the restored-boot run below gets
 ; the same and must see them too (published after the restore).
+; AMILISP_WEDGE_DIAG (platform_thread_amiga.c): a suite run that goes silent
+; for 240 s -- the slowest check takes about 210 -- writes what every task
+; of the process is doing to build/amiga/wedge.log before the host watchdog
+; kills the emulator at 300 s; run-fs-uae.sh prints that file.  Armed for
+; the two suite runs only: the legs that compare AvailMem run without it.
+setenv AMILISP_WEDGE_DIAG 240
+setenv AMILISP_WEDGE_DIAG_FILE AmiLisp:build/amiga/wedge.log
 build/amiga/amilisp --no-userinit --heap 8M --non-interactive --load tests/amiga/run-tests.lisp -- suite-arg "two words" >>build/amiga/test-results.log
+unsetenv AMILISP_WEDGE_DIAG
+unsetenv AMILISP_WEDGE_DIAG_FILE
 ; Heap images (specs/image-save-load.md): save state in one process,
 ; restore it in a second, verify (IMAGE-VERIFY-PASSED marker).  Images go
 ; to the host-mounted build/amiga/ dir, not RAM:, so they cost no Amiga
@@ -75,7 +84,11 @@ build/amiga/amilisp --no-userinit --no-image --heap 8M --non-interactive --load 
 ; method-install race hammers, ~5 min) and the JIT bench -- they test the
 ; runtime, not the restored boot, and the fresh-boot pass above ran them.
 setenv AMILISP_SUITE_QUICK 1
+setenv AMILISP_WEDGE_DIAG 240
+setenv AMILISP_WEDGE_DIAG_FILE AmiLisp:build/amiga/wedge.log
 build/amiga/amilisp --no-userinit --image build/amiga/boot.img --heap 8M --non-interactive --load tests/amiga/run-tests.lisp -- suite-arg "two words" >>build/amiga/test-results.log
+unsetenv AMILISP_WEDGE_DIAG
+unsetenv AMILISP_WEDGE_DIAG_FILE
 unsetenv AMILISP_SUITE_QUICK
 delete >NIL: AmiLisp:build/amiga/amilisp-test.img
 delete >NIL: AmiLisp:build/amiga/boot.img
@@ -92,6 +105,16 @@ cd AmiLisp:tests
 AmiLisp:build/amiga/exe-test --help --heap "two words" >>AmiLisp:build/amiga/test-results.log
 echo "exe rc=$RC" >>AmiLisp:build/amiga/test-results.log
 cd AmiLisp:
+; The wedge diagnostic itself (tests/amiga/wedge-check.lisp): a process
+; that runs without output, then one that spins inside Forbid(), must each
+; leave their record in the file -- verify-amiga wants WEDGE-DIAG-PASSED.
+echo "=== wedge diagnostic ===" >>build/amiga/test-results.log
+delete >NIL: build/amiga/wedge-check.log
+setenv AMILISP_WEDGE_DIAG 2
+setenv AMILISP_WEDGE_DIAG_FILE AmiLisp:build/amiga/wedge-check.log
+build/amiga/amilisp --no-userinit --no-image --heap 8M --non-interactive --load tests/amiga/wedge-check.lisp >>build/amiga/test-results.log
+unsetenv AMILISP_WEDGE_DIAG
+unsetenv AMILISP_WEDGE_DIAG_FILE
 ; The main stack: with `stack 8000` (twice a stock Shell's default) the
 ; runtime must swap to its own 128K (platform_run_main) -- verify-amiga
 ; requires SMALL-STACK-PASSED.  Last but one, so a crash here costs no

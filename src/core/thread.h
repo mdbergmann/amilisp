@@ -805,6 +805,14 @@ void cl_thread_handle_interrupt(CL_Thread *t);  /* slow path: handle pending int
  * AMILISP_STW_DIAG straggler watchdog in cl_gc_stop_the_world. */
 void cl_dump_thread_waits(void);
 
+/* Wedge diagnostic (AMILISP_WEDGE_DIAG, platform_thread_amiga.c): the GC
+ * coordination state of every registered thread as text, read without a
+ * lock.  Only for a caller that has stopped every other task.  Returns the
+ * number of characters written; the two coordination mutexes go out through
+ * the pointers (either may be NULL). */
+int cl_thread_wedge_snapshot(char *buf, int size, void **gc_mutex_out,
+                             void **list_lock_out);
+
 /* Bring a freshly-created worker online: the first thing its OS thread must do
  * (before touching the heap) is transition from newborn to `gc_live` under
  * gc_mutex.  If a stop-the-world GC is in progress and already requested this

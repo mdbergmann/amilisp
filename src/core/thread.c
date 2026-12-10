@@ -501,6 +501,38 @@ void cl_gc_stop_the_world(void)
     /* gc_mutex remains held — caller runs GC then calls resume */
 }
 
+/* Wedge diagnostic (AMILISP_WEDGE_DIAG, AmigaOS): the Lisp-level thread
+ * state as text, read WITHOUT any lock -- the caller has stopped every
+ * other task (Forbid), and a lock one of them holds is exactly what the
+ * dump is about.  Link and unlink are single pointer stores, so the list
+ * is walkable at every instant.  Hands out the two coordination mutexes so
+ * the platform side can name their owners. */
+int cl_thread_wedge_snapshot(char *buf, int size, void **gc_mutex_out,
+                             void **list_lock_out)
+{
+    CL_Thread *t;
+    int n = 0, guard = 0;
+    if (gc_mutex_out) *gc_mutex_out = gc_mutex;
+    if (list_lock_out) *list_lock_out = cl_thread_list_lock;
+    if (size < 200) {                   /* a header and one thread, at least */
+        if (size > 0) buf[0] = '\0';
+        return 0;
+    }
+    n += snprintf(buf + n, (size_t)(size - n),
+                  "lisp: stw_in_progress=%d threads=%u main=%p\n",
+                  (int)stw_in_progress, (unsigned)cl_thread_count,
+                  (void *)cl_main_thread_ptr);
+    for (t = cl_thread_list; t && guard < 64 && n < size - 160; t = t->next, guard++)
+        n += snprintf(buf + n, (size_t)(size - n),
+                      "  thread %p tid=%u status=%d live=%d gc_req=%d stopped=%d "
+                      "safe=%d wait_kind=%d straggler=%d cb_depth=%d\n",
+                      (void *)t, (unsigned)t->id, (int)t->status, (int)t->gc_live,
+                      (int)t->gc_requested, (int)t->gc_stopped,
+                      (int)t->in_safe_region, (int)t->wait_kind,
+                      (int)t->wait_straggler_tid, (int)t->callback_depth);
+    return n;
+}
+
 /* Called after GC completes to wake all stopped threads */
 void cl_gc_resume_the_world(void)
 {

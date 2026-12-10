@@ -1403,6 +1403,17 @@ name, the current holder thread and what *it* is blocked on, and the total
 wait once the lock is finally acquired (`AMILISP_LOCK_DIAG=1` selects the
 1000 ms default). See `tests/test_lock_diag.sh` for the exact output format.
 
+On AmigaOS, where a stuck process cannot be inspected from outside,
+`AMILISP_WEDGE_DIAG=<seconds>` starts a watcher: when the runtime has written
+no output for that long it appends what every task of the program is doing
+to `T:amilisp-wedge.log` (or `AMILISP_WEDGE_DIAG_FILE`) -- exec state and
+awaited signals, the Lisp threads' GC flags, the collector's counters, and
+the program addresses on each stack, to be looked up in a `STRIP=0` build.
+A task that spins inside `Forbid()` for five seconds is recorded too. It is a
+debugging aid: leave it unset otherwise, because an internal `abort()` does not
+shut the watcher down and can crash the machine. See
+`tests/amiga/wedge-check.lisp`.
+
 `mp:*thread-death-hooks*` is a list of functions called with the thread and
 the error's message when an unhandled error ends a thread -- an exhausted
 heap included, which no handler in the thread's own code sees. See
