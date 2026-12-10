@@ -374,13 +374,34 @@ int  platform_page_protect(uint8_t *addr, uint32_t len, int readonly);
 
 /* Timing */
 uint32_t platform_time_ms(void);   /* Monotonic milliseconds (for elapsed time) */
+/* Milliseconds on a clock that never wraps and never steps back: what
+ * GET-INTERNAL-REAL-TIME counts.  platform_time_ms() is its low 32 bits on
+ * AmigaOS (49.7 days, safe for `(int32_t)(deadline - now)` arithmetic); a
+ * program that runs for weeks must not see either wrap.  POSIX reads
+ * CLOCK_MONOTONIC (an NTP step of the wall clock is invisible), Windows
+ * GetTickCount64, AmigaOS the full DateStamp (days included) with backward
+ * steps of the wall clock absorbed (platform_clock_absorb).  NOT for heap
+ * objects. */
+uint64_t platform_time_ms64(void);
+/* Turns readings of a settable clock into one that never steps back: when RAW
+ * is below *LAST (the previous reading) the distance is added to *OFFSET, so
+ * the result resumes where it stood and counts on from there.  A forward step
+ * passes through.  *LAST and *OFFSET start at 0; the caller serialises. */
+static inline uint64_t platform_clock_absorb(uint64_t raw, uint64_t *last,
+                                             uint64_t *offset)
+{
+    if (raw < *last)
+        *offset += *last - raw;
+    *last = raw;
+    return raw + *offset;
+}
 /* Monotonic microseconds (for elapsed time).  64-bit so accumulated phase
  * timers (GC diagnostics) never wrap in practice; NOT for heap objects.
  * AmigaOS resolution is the 1/50s DateStamp tick scaled to microseconds. */
 uint64_t platform_time_us(void);
 /* Process CPU time (user+system) in milliseconds.  On platforms without
  * per-task CPU accounting (AmigaOS) this falls back to wall-clock time. */
-uint32_t platform_run_time_ms(void);
+uint64_t platform_run_time_ms(void);
 void     platform_sleep_ms(uint32_t milliseconds);
 uint32_t platform_universal_time(void); /* Seconds since 1900-01-01 00:00:00 UTC */
 /* The local time zone at UNIVERSAL_TIME (seconds since 1900-01-01 UTC):

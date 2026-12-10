@@ -3277,6 +3277,25 @@ y" 1))
 (defun time-sq (x) (* x x))
 (check "time defun" 25 (time (time-sq 5)))
 (check "get-internal-real-time" t (integerp (get-internal-real-time)))
+;; The count never wraps (it was a 30-bit fixnum that fell back to 0 after
+;; 12.4 days): a deadline taken before the 2^30 ms mark is still close after it.
+(check "get-internal-real-time crosses 2^30 ms" '(t nil t t)
+  (progn
+    (amilisp::%internal-time-bias (- (expt 2 30) 3000 (get-internal-real-time)))
+    (let* ((before (get-internal-real-time))
+           (deadline (+ before 5000)))
+      (amilisp::%internal-time-bias (+ 4000 (amilisp::%internal-time-bias 0)))
+      (let ((after (get-internal-real-time)))
+        (amilisp::%internal-time-bias 0)
+        (list (typep before 'fixnum) (typep after 'fixnum)
+              (<= 4000 (- after before) 64000)
+              (<= -60000 (- deadline after) 1000))))))
+(check "get-internal-real-time crosses 2^32 ms" '(t t)
+  (progn
+    (amilisp::%internal-time-bias (+ (expt 2 32) 5000))
+    (let* ((a (get-internal-real-time)) (b (get-internal-real-time)))
+      (amilisp::%internal-time-bias 0)
+      (list (>= a (+ (expt 2 32) 5000)) (< -1 (- b a) 60000)))))
 (check "get-internal-run-time" t (integerp (get-internal-run-time)))
 (check "run-time non-decreasing" t
   (let ((before (get-internal-run-time)))

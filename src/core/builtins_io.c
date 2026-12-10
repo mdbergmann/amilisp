@@ -3085,7 +3085,7 @@ static CL_Obj bi_get_internal_time(CL_Obj *args, int n)
 static CL_Obj bi_get_run_time(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(platform_run_time_ms() & CL_FIXNUM_MAX));
+    return CL_MAKE_FIXNUM((int32_t)(platform_run_time_ms() & (uint64_t)CL_FIXNUM_MAX));
 }
 
 /* (%BOOT-QUIET-P) -> T unless --boot-log was given.  Used by
@@ -3510,7 +3510,7 @@ static CL_Obj bi_time_report(CL_Obj *args, int n)
      * existed (stale user .fasl) still calls with 3 args. */
     if (n >= 4) {
         start_run = (uint32_t)CL_FIXNUM_VAL(args[3]);
-        end_run = platform_run_time_ms() & CL_FIXNUM_MAX;
+        end_run = (uint32_t)(platform_run_time_ms() & (uint64_t)CL_FIXNUM_MAX);
         cpu_elapsed = (end_run >= start_run)
             ? (end_run - start_run)
             : ((CL_FIXNUM_MAX - start_run) + end_run + 1);
@@ -3535,33 +3535,58 @@ static CL_Obj bi_time_report(CL_Obj *args, int n)
     return CL_NIL;
 }
 
-/* Internal-time epoch: captured on first call so values stay small enough for
- * fixnum range (CLHS 25.1.4.1 only requires epoch no later than Lisp start). */
-static uint32_t cl_internal_time_epoch_ms = 0;
+/* Internal real time: milliseconds since the epoch below, as a 64-bit count
+ * handed to Lisp as an integer -- a fixnum for the first 2^30 ms (12.4 days),
+ * a bignum from then on.  It must never wrap: until 2026-12 the value was
+ * masked to a fixnum and fell back to 0 after 12 d 10 h, and every deadline
+ * a long-running program had computed from it (timer wheels, heartbeats,
+ * socket and lock timeouts) then lay 12 days in the future.  The epoch is
+ * process start so the common case stays a fixnum (CLHS 25.1.4.3 leaves the
+ * epoch to the implementation). */
+static uint64_t cl_internal_time_epoch_ms = 0;
 static int cl_internal_time_epoch_set = 0;
+/* Added to every reading; AMILISP::%INTERNAL-TIME-BIAS sets it so the tests
+ * can stand at the 2^30 and 2^32 ms marks without waiting 12 or 49 days. */
+static uint64_t cl_internal_time_bias_ms = 0;
 
 void cl_internal_time_init(void)
 {
     if (!cl_internal_time_epoch_set) {
-        cl_internal_time_epoch_ms = platform_time_ms();
+        cl_internal_time_epoch_ms = platform_time_ms64();
         cl_internal_time_epoch_set = 1;
     }
 }
 
-static uint32_t cl_internal_time_now_ms(void)
+static uint64_t cl_internal_time_now_ms(void)
 {
-    uint32_t now = platform_time_ms();
+    uint64_t now = platform_time_ms64();
     if (!cl_internal_time_epoch_set) {
         cl_internal_time_epoch_ms = now;
         cl_internal_time_epoch_set = 1;
     }
-    return now - cl_internal_time_epoch_ms;
+    return now - cl_internal_time_epoch_ms + cl_internal_time_bias_ms;
 }
 
 static CL_Obj bi_get_internal_real_time(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(cl_internal_time_now_ms() & CL_FIXNUM_MAX));
+    return cl_ffi_u64_to_obj(cl_internal_time_now_ms());
+}
+
+/* (amilisp::%internal-time-bias MS) -- test hook: every later
+ * GET-INTERNAL-REAL-TIME reads MS milliseconds further on.  Returns the
+ * previous bias. */
+static CL_Obj bi_internal_time_bias(CL_Obj *args, int n)
+{
+    uint64_t old = cl_internal_time_bias_ms;
+    CL_UNUSED(n);
+    if (!CL_FIXNUM_P(args[0]) && !CL_BIGNUM_P(args[0])) {
+        char ob[64];
+        cl_error(CL_ERR_TYPE, "%%INTERNAL-TIME-BIAS: expected a non-negative integer, got %s",
+                 cl_obj_brief(args[0], ob, (int)sizeof(ob)));
+    }
+    cl_internal_time_bias_ms = cl_ffi_obj_to_u64(args[0]);
+    return cl_ffi_u64_to_obj(old);
 }
 
 static CL_Obj bi_get_internal_run_time(CL_Obj *args, int n)
@@ -3569,9 +3594,10 @@ static CL_Obj bi_get_internal_run_time(CL_Obj *args, int n)
     /* CLHS 25.1.4.2: run time = "execution time", implementation-defined.
      * We report process CPU time (user+system); on AmigaOS the platform
      * layer falls back to wall-clock time (no per-task CPU accounting).
-     * No epoch shift needed: CPU time starts near 0 at process start. */
+     * No epoch shift needed: CPU time starts near 0 at process start.
+     * Like real time it is never masked: a bignum past 2^30 ms. */
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(platform_run_time_ms() & CL_FIXNUM_MAX));
+    return cl_ffi_u64_to_obj(platform_run_time_ms());
 }
 
 static CL_Obj bi_sleep(CL_Obj *args, int n)
@@ -5704,6 +5730,7 @@ void cl_builtins_io_init(void)
     cl_register_builtin("%GET-GC-COUNT", bi_get_gc_count, 0, 0, cl_package_amilisp);
     cl_register_builtin("%TIME-REPORT", bi_time_report, 3, 4, cl_package_amilisp);
     defun("GET-INTERNAL-REAL-TIME", bi_get_internal_real_time, 0, 0);
+    cl_register_builtin("%INTERNAL-TIME-BIAS", bi_internal_time_bias, 1, 1, cl_package_amilisp);
     defun("GET-INTERNAL-RUN-TIME", bi_get_internal_run_time, 0, 0);
     {
         /* INTERNAL-TIME-UNITS-PER-SECOND — milliseconds.  Per CLHS this is

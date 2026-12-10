@@ -6983,6 +6983,66 @@ TEST(eval_get_internal_real_time)
 {
     /* get-internal-real-time returns a fixnum */
     ASSERT_STR_EQ(eval_print("(integerp (get-internal-real-time))"), "T");
+    ASSERT_STR_EQ(eval_print("(>= (get-internal-real-time) 0)"), "T");
+}
+
+/* Regression (2026-12): the value was masked to a 30-bit fixnum and fell
+ * back to 0 after 2^30 ms = 12 d 10 h of uptime, so a deadline computed
+ * before the wrap lay 12 days ahead of every later reading (a timer wheel
+ * slept that long).  CLHS 25.1.4.3: the difference of two readings is the
+ * time that elapsed between them -- across any boundary. */
+TEST(eval_get_internal_real_time_never_wraps)
+{
+    /* Stand 3 s short of the old wrap point, whatever the uptime; a 5 s
+     * deadline crosses it, and 4 s later it is a second away. */
+    ASSERT_STR_EQ(eval_print(
+        "(progn (amilisp::%internal-time-bias (- (expt 2 30) 3000 (get-internal-real-time))) t)"), "T");
+    ASSERT_STR_EQ(eval_print(
+        "(let* ((before (get-internal-real-time))"
+        "       (deadline (+ before 5000)))"
+        "  (amilisp::%internal-time-bias (+ 4000 (amilisp::%internal-time-bias 0)))"
+        "  (let ((after (get-internal-real-time)))"
+        "    (list (typep before 'fixnum) (typep after 'fixnum)"
+        "          (> after before)"
+        "          (<= 4000 (- after before) 64000)"
+        "          (<= -60000 (- deadline after) 1000))))"),
+        "(T NIL T T T)");
+    /* Past the 32-bit mark (49.7 days) too: the count is 64 bits wide. */
+    ASSERT_STR_EQ(eval_print(
+        "(progn (amilisp::%internal-time-bias (+ (expt 2 32) 5000))"
+        "  (let ((a (get-internal-real-time)) (b (get-internal-real-time)))"
+        "    (list (>= a (+ (expt 2 32) 5000)) (>= b a)"
+        "          (< (- b a) 60000))))"),
+        "(T T T)");
+    /* The hook returns the previous bias and rejects a non-integer. */
+    ASSERT_STR_EQ(eval_print(
+        "(= (amilisp::%internal-time-bias 0) (+ (expt 2 32) 5000))"), "T");
+    ASSERT_STR_EQ(eval_print(
+        "(handler-case (amilisp::%internal-time-bias 1.5)"
+        "  (type-error () :type-error))"), ":TYPE-ERROR");
+    ASSERT_STR_EQ(eval_print("(typep (get-internal-real-time) 'fixnum)"), "T");
+}
+
+/* Regression (2026-12): the AmigaOS clock is the settable wall clock
+ * (DateStamp), so SetClock or NTP could step platform_time_ms64() back, below
+ * the internal-time epoch, and the unsigned subtraction then read near 2^64.
+ * The host clocks are monotonic already; this pins the absorbing step the
+ * AmigaOS layer puts in front of DateStamp. */
+TEST(platform_clock_absorbs_backward_steps)
+{
+    uint64_t last = 0, offset = 0;
+    /* The first reading (the epoch) and normal progress pass through. */
+    ASSERT(platform_clock_absorb(1000000u, &last, &offset) == 1000000u);
+    ASSERT(platform_clock_absorb(1000020u, &last, &offset) == 1000020u);
+    ASSERT(platform_clock_absorb(1000020u, &last, &offset) == 1000020u);
+    /* Set back, below the first reading: stands still, then counts on. */
+    ASSERT(platform_clock_absorb(400000u, &last, &offset) == 1000020u);
+    ASSERT(platform_clock_absorb(400040u, &last, &offset) == 1000060u);
+    /* A second step back adds to the first. */
+    ASSERT(platform_clock_absorb(40u, &last, &offset) == 1000060u);
+    ASSERT(platform_clock_absorb(60u, &last, &offset) == 1000080u);
+    /* A forward step passes through. */
+    ASSERT(platform_clock_absorb(5060u, &last, &offset) == 1005080u);
 }
 
 TEST(eval_get_internal_run_time)
@@ -12521,6 +12581,8 @@ int main(void)
     RUN(eval_time_report_legacy_three_args);
     RUN(eval_time_report_counter_wrap);
     RUN(eval_get_internal_real_time);
+    RUN(eval_get_internal_real_time_never_wraps);
+    RUN(platform_clock_absorbs_backward_steps);
     RUN(eval_get_internal_run_time);
     RUN(eval_srcloc_load_backtrace);
     RUN(eval_srcloc_reader_line);

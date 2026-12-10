@@ -852,6 +852,12 @@ uint32_t platform_time_ms(void)
     return (uint32_t)((tv.tv_sec * 1000) + (tv.tv_usec / 1000));
 }
 
+uint64_t platform_time_ms64(void)
+{
+    /* Milliseconds since boot, 64-bit: monotonic, untouched by clock changes. */
+    return (uint64_t)GetTickCount64();
+}
+
 uint64_t platform_time_us(void)
 {
     struct timeval tv;
@@ -859,7 +865,7 @@ uint64_t platform_time_us(void)
     return (uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec;
 }
 
-uint32_t platform_run_time_ms(void)
+uint64_t platform_run_time_ms(void)
 {
     /* GetProcessTimes over clock(): clock() on the Windows CRT measures wall
      * time since process start, not CPU time, which is what GET-INTERNAL-
@@ -869,9 +875,9 @@ uint32_t platform_run_time_ms(void)
         ULARGE_INTEGER k, u;
         k.LowPart  = kernel.dwLowDateTime;  k.HighPart  = kernel.dwHighDateTime;
         u.LowPart  = user.dwLowDateTime;    u.HighPart  = user.dwHighDateTime;
-        return (uint32_t)((k.QuadPart + u.QuadPart) / 10000ULL);
+        return (uint64_t)((k.QuadPart + u.QuadPart) / 10000ULL);
     }
-    return platform_time_ms();
+    return platform_time_ms64();
 }
 
 void platform_sleep_ms(uint32_t milliseconds)

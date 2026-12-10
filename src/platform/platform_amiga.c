@@ -777,27 +777,60 @@ long platform_file_length(PlatformFile fh)
     return -1;
 }
 
-uint32_t platform_time_ms(void)
+uint64_t platform_time_ms64(void)
 {
+    static uint64_t last_raw, offset;
     struct DateStamp ds;
+    uint64_t now;
+    /* DateStamp is the settable wall clock (SetClock, NTP, Time prefs), so a
+     * backward step is absorbed.  Reading and bookkeeping share one Forbid():
+     * a task preempted between them would hand in a reading older than
+     * another task's and look like a step. */
+    Forbid();
     DateStamp(&ds);
-    /* ds_Minute: minutes since midnight, ds_Tick: 1/50s ticks since last minute */
-    return (uint32_t)(ds.ds_Minute * 60000UL + ds.ds_Tick * 20UL);
+    /* ds_Days: days since 1978-01-01, ds_Minute: minutes since midnight,
+     * ds_Tick: 1/50s ticks since the last minute.  The day count is what
+     * keeps the clock from falling back to 0 at midnight. */
+    now = platform_clock_absorb(
+        (uint64_t)(uint32_t)ds.ds_Days * 86400000u
+            + (uint64_t)((uint32_t)ds.ds_Minute * 60000UL
+                         + (uint32_t)ds.ds_Tick * 20UL),
+        &last_raw, &offset);
+    Permit();
+    return now;
 }
 
-uint32_t platform_run_time_ms(void)
+uint32_t platform_time_ms(void)
+{
+    /* The low 32 bits of the full clock: wraps modulo 2^32 (49.7 days), so
+     * `(int32_t)(deadline - now)` stays right across the wrap -- and across
+     * midnight, where a clock built from ds_Minute/ds_Tick alone jumped back
+     * a whole day and turned every pending timeout into a 24 h wait. */
+    return (uint32_t)platform_time_ms64();
+}
+
+uint64_t platform_run_time_ms(void)
 {
     /* AmigaOS exec has no per-task CPU accounting — wall-clock time is the
      * best available approximation (and close to exact on a machine where
-     * amilisp is the only busy task). */
-    return platform_time_ms();
+     * amilisp is the only busy task).  Counted from the first call, so the
+     * value stays a fixnum for the first 12 days instead of a bignum from
+     * the start (the DateStamp epoch is 1978). */
+    static uint64_t epoch;
+    static int epoch_set;
+    uint64_t now = platform_time_ms64();
+    if (!epoch_set) {
+        epoch = now;
+        epoch_set = 1;
+    }
+    return now - epoch;
 }
 
 uint64_t platform_time_us(void)
 {
     /* DateStamp ticks are 1/50s — microsecond resolution is not available
      * without opening timer.device; scale the ms clock instead. */
-    return (uint64_t)platform_time_ms() * 1000u;
+    return platform_time_ms64() * 1000u;
 }
 
 void platform_sleep_ms(uint32_t milliseconds)

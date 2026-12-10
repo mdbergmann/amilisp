@@ -780,6 +780,20 @@ uint32_t platform_time_ms(void)
     return (uint32_t)((tv.tv_sec * 1000) + (tv.tv_usec / 1000));
 }
 
+uint64_t platform_time_ms64(void)
+{
+    struct timeval tv;
+#ifdef CLOCK_MONOTONIC
+    /* Monotonic: a wall-clock step (NTP on a box without an RTC, a manual
+     * date change) must not move the timers of a long-running program. */
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+#endif
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000);
+}
+
 uint64_t platform_time_us(void)
 {
     struct timeval tv;
@@ -787,16 +801,16 @@ uint64_t platform_time_us(void)
     return (uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec;
 }
 
-uint32_t platform_run_time_ms(void)
+uint64_t platform_run_time_ms(void)
 {
     /* getrusage over clock(): clock() wraps after ~72 minutes of CPU at
      * CLOCKS_PER_SEC=1000000 on 32-bit. */
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru) == 0) {
-        return (uint32_t)((ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000
-                          + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000);
+        return ((uint64_t)ru.ru_utime.tv_sec + (uint64_t)ru.ru_stime.tv_sec) * 1000u
+               + (uint64_t)((ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1000);
     }
-    return platform_time_ms();
+    return platform_time_ms64();
 }
 
 void platform_sleep_ms(uint32_t milliseconds)
