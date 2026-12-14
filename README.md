@@ -586,7 +586,7 @@ From Lisp, on any platform:
 
 ```lisp
 (lisp-implementation-type)     ; => "AmiLisp"
-(lisp-implementation-version)  ; => "0.12.0"
+(lisp-implementation-version)  ; => "0.13.0"
 ```
 
 On AmigaOS the binary also carries a standard `$VER:` cookie, so the Shell's
@@ -594,7 +594,7 @@ On AmigaOS the binary also carries a standard `$VER:` cookie, so the Shell's
 
 ```
 1> Version amilisp
-amilisp 0.12 (08.10.2026)
+amilisp 0.13 (14.12.2026)
 ```
 
 See `tests/test_version.c` for the full contract.
