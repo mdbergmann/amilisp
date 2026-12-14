@@ -804,6 +804,13 @@ cat > "$WORK/loopmacro.lisp" <<'EOF'
 (format t "DECFDT:~a~%"   (let ((n 50)) (dotimes (i 5) (decf n)) n))
 (format t "INCF2:~a~%"    (let ((n 0)) (incf n) (incf n) n))
 (format t "INCFNEST:~a~%" (let ((n 0)) (dotimes (i 3) (dotimes (j 2) (incf n))) n))
+;; a captured DOLIST var gets a fresh cell per iteration (MAKE_CELL in the
+;; loop): each closure keeps its element across the compactions in between
+(defun dl-closures (xs)
+  (let ((fs nil))
+    (dolist (x xs) (push (lambda () (list x (cons x x))) fs))
+    (mapcar #'funcall (reverse fs))))
+(format t "DLCELL:~s~%" (dl-closures (list "a" "b" "c")))
 EOF
 out=$(run_stress "$WORK/loopmacro.lisp")
 check_contains "when inside dotimes runs once per iteration"     "WHENCNT:50" "$out"
@@ -818,6 +825,7 @@ check_contains "incf in do"                                      "INCFDO:3" "$ou
 check_contains "decf in dotimes"                                 "DECFDT:45" "$out"
 check_contains "two sequential incf in a let body"              "INCF2:2" "$out"
 check_contains "incf in nested dotimes"                          "INCFNEST:6" "$out"
+check_contains "dolist closures keep their element (fresh cell)" 'DLCELL:(("a" ("a" . "a")) ("b" ("b" . "b")) ("c" ("c" . "c")))' "$out"
 check_absent   "no when/loop body double-emit (count not doubled)" "WHENCNT:100\|DOLISTCNT:10" "$out"
 check_absent   "no CDR type-error compiling setf/loop body"      "CDR: argument is not of type" "$out"
 check_absent   "no dropped LET* binding from setf-expansion"     "Unbound variable: NEW\|Unbound variable: DELTA" "$out"

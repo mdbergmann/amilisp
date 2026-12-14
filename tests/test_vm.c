@@ -817,6 +817,63 @@ TEST(eval_dolist)
         "(X Y Z)");
 }
 
+/* A closure made in a DOLIST body keeps the element it was made for.
+ * CLHS DOLIST leaves it implementation-dependent whether var is rebound per
+ * iteration; AmiLisp rebinds a captured var (one fresh cell per iteration),
+ * as SBCL/CCL/ECL do.  It used to share ONE cell, so every closure saw the
+ * later elements and, after the loop, the NIL bound for the result form
+ * (chipi-ui's chart live-update lambdas lost their item name that way). */
+TEST(eval_dolist_closure_fresh_binding)
+{
+    /* each closure keeps its own element, also after the loop ended */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((fs nil))"
+        "  (dolist (x '(a b c)) (push (lambda () x) fs))"
+        "  (mapcar #'funcall (reverse fs)))"),
+        "(A B C)");
+
+    /* a single element: not the result form's NIL */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((f nil))"
+        "  (dolist (name (list \"switch\")) (setq f (lambda (ts) (list name ts))))"
+        "  (funcall f 5))"),
+        "(\"switch\" 5)");
+
+    /* a SETQ of var in the body stays within its own iteration */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((fs nil))"
+        "  (dolist (x '(1 2 3))"
+        "    (push (lambda () x) fs)"
+        "    (setq x (* x 10)))"
+        "  (mapcar #'funcall (reverse fs)))"),
+        "(10 20 30)");
+
+    /* the result form still sees NIL, and a closure made THERE sees NIL */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((fs nil))"
+        "  (list (funcall (dolist (x '(1 2) (lambda () x)) (push (lambda () x) fs)))"
+        "        (mapcar #'funcall (reverse fs))))"),
+        "(NIL (1 2))");
+
+    /* nested DOLISTs, both vars captured, inside a defun (compiled path) */
+    eval_print("(defun dl-pairs (as bs)"
+               "  (let ((fs nil))"
+               "    (dolist (a as)"
+               "      (let ((n 0))"
+               "        (dolist (b bs)"
+               "          (push (lambda () (setq n (+ n 1)) (list a b n)) fs))))"
+               "    (mapcar #'funcall (reverse fs))))");
+    ASSERT_STR_EQ(eval_print("(dl-pairs '(p q) '(1 2))"),
+                  "((P 1 1) (P 2 2) (Q 1 1) (Q 2 2))");
+
+    /* RETURN out of the body leaves the closures made so far intact */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((fs nil))"
+        "  (dolist (x '(1 2 3)) (push (lambda () x) fs) (when (= x 2) (return)))"
+        "  (mapcar #'funcall (reverse fs)))"),
+        "(1 2)");
+}
+
 TEST(eval_dotimes)
 {
     /* Count 0..n-1 */
@@ -12140,6 +12197,7 @@ int main(void)
     RUN(eval_dolist);
     RUN(eval_dotimes);
     RUN(eval_dolist_implicit_tagbody);
+    RUN(eval_dolist_closure_fresh_binding);
     RUN(eval_dotimes_implicit_tagbody);
     RUN(eval_do);
     RUN(eval_do_star);

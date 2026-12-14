@@ -3115,15 +3115,18 @@ void compile_dolist(CL_Compiler *c, CL_Obj form)
     cl_emit(c, (uint8_t)iter_slot);
     jnil_pos = cl_emit_jump(c, OP_JNIL);
 
-    /* Set var = (car iter) */
+    /* Set var = (car iter).  A captured var gets a FRESH cell on every
+     * iteration: CLHS leaves it implementation-dependent whether DOLIST
+     * rebinds var per iteration, but a closure made in the body must keep
+     * the element it was made for (what SBCL, CCL and ECL do, and what
+     * library code relies on) instead of seeing the later elements and
+     * finally the NIL of the result form through one shared cell. */
     cl_emit(c, OP_LOAD);
     cl_emit(c, (uint8_t)iter_slot);
     cl_emit(c, OP_CAR);
-    if (var_boxed) {
-        cl_emit(c, OP_CELL_SET_LOCAL);
-    } else {
-        cl_emit(c, OP_STORE);
-    }
+    if (var_boxed)
+        cl_emit(c, OP_MAKE_CELL);
+    cl_emit(c, OP_STORE);
     cl_emit(c, (uint8_t)var_slot);
     cl_emit(c, OP_POP);
 
@@ -3144,13 +3147,12 @@ void compile_dolist(CL_Compiler *c, CL_Obj form)
     /* end: */
     cl_patch_jump(c, jnil_pos);
 
-    /* CL spec: var is NIL during result-form evaluation */
+    /* CL spec: var is NIL during result-form evaluation -- in a cell of
+     * its own when captured, so the body's closures keep their element. */
     cl_emit(c, OP_NIL);
-    if (var_boxed) {
-        cl_emit(c, OP_CELL_SET_LOCAL);
-    } else {
-        cl_emit(c, OP_STORE);
-    }
+    if (var_boxed)
+        cl_emit(c, OP_MAKE_CELL);
+    cl_emit(c, OP_STORE);
     cl_emit(c, (uint8_t)var_slot);
     cl_emit(c, OP_POP);
 
