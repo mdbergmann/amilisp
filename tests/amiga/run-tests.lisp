@@ -4526,6 +4526,17 @@ y" 1))
     (list (handler-case (delete-file dir) (file-error () :file-error))
           (progn (delete-file f) (delete-file dir)
                  (and (probe-file dir) t)))))
+;; OPEN for output on a directory is a FILE-ERROR and the directory stays
+;; (on the host :SUPERSEDE once replaced an empty one by a file).
+(check "open for output on a directory is a file-error, directory stays" '(:file-error t)
+  (let ((dir "T:openout-dir/"))
+    (ensure-directories-exist "T:openout-dir/f.tmp")
+    (list (handler-case
+              (with-open-file (s "T:openout-dir" :direction :output
+                                 :if-exists :supersede)
+                (write-line "x" s) :wrote)
+            (file-error () :file-error))
+          (prog1 (and (probe-file dir) t) (delete-file dir)))))
 (check "echo-stream read through reader" '((1 2 3) "(1 2 3)")
   (let* ((is (make-string-input-stream "(1 2 3) tail"))
          (os (make-string-output-stream))

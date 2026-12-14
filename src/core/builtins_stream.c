@@ -1106,7 +1106,17 @@ static CL_Obj bi_open(CL_Obj *args, int n)
 
     /* Handle :if-exists for output/io directions */
     if (direction != KW_INPUT && direction != KW_PROBE) {
-        PlatformFile test = platform_file_open(path_str->data, PLATFORM_FILE_READ);
+        PlatformFile test;
+        /* A directory is never opened for output, and above all never
+         * superseded: on POSIX the existence probe below opens a directory
+         * fine, and :SUPERSEDE's delete then REMOVED an empty one and put a
+         * file in its place (platform_file_delete takes empty directories
+         * since DELETE-FILE does); :RENAME moved it aside. */
+        if (platform_file_is_directory(path_str->data))
+            cl_error(CL_ERR_FILE,
+                     "OPEN: cannot open \"%s\" for output: it is a directory",
+                     path_str->data);
+        test = platform_file_open(path_str->data, PLATFORM_FILE_READ);
         int file_exists = (test != PLATFORM_FILE_INVALID);
         if (file_exists) platform_file_close(test);
 

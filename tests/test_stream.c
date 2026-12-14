@@ -1690,6 +1690,48 @@ TEST(eval_delete_file_empty_directory)
     ASSERT(r == cl_eval_string(":file-error"));
 }
 
+/* OPEN for output on a name that is a directory is a FILE-ERROR and leaves
+ * the directory alone.  Regression: once platform_file_delete took empty
+ * directories (DELETE-FILE, 0.13 cycle), :IF-EXISTS :SUPERSEDE on an empty
+ * directory removed it and wrote a plain file in its place (Clamacs's
+ * "write to a name that is a directory" said "Wrote"). */
+TEST(eval_open_output_on_directory_is_an_error)
+{
+    const char *dir = "/tmp/cl_test_open_dir";
+    CL_Obj r;
+
+    remove(dir); rmdir(dir);
+    ASSERT(platform_mkdir(dir) == 0);
+
+    r = cl_eval_string(
+        "(every (lambda (if-exists) (eq :file-error"
+        "          (handler-case"
+        "              (with-open-file (o \"/tmp/cl_test_open_dir\" :direction :output"
+        "                                 :if-exists if-exists)"
+        "                (write-string \"x\" o) :wrote)"
+        "            (file-error (c)"
+        "              (and (search \"is a directory\" (princ-to-string c)) :file-error)))))"
+        "        '(:supersede :new-version :overwrite :append :rename"
+        "          :rename-and-delete :error nil))");
+    ASSERT(r == CL_T);
+    ASSERT(platform_file_is_directory(dir));
+    ASSERT(!platform_file_exists("/tmp/cl_test_open_dir.bak"));
+
+    /* the directory form, and :direction :io */
+    r = cl_eval_string(
+        "(handler-case (open \"/tmp/cl_test_open_dir/\" :direction :io"
+        "                    :if-exists :supersede)"
+        "  (file-error () :file-error))");
+    ASSERT(r == cl_eval_string(":file-error"));
+    ASSERT(platform_file_is_directory(dir));
+
+    /* probing and reading attempts do not hit the new check */
+    ASSERT(cl_eval_string(
+        "(open \"/tmp/cl_test_open_dir/nope.tmp\" :direction :probe)") == CL_NIL);
+
+    ASSERT(cl_eval_string("(delete-file \"/tmp/cl_test_open_dir/\")") == CL_T);
+}
+
 TEST(eval_file_write_date)
 {
     const char *path = "/tmp/cl_test_fwd_eval.tmp";
@@ -5269,6 +5311,7 @@ int main(void)
     RUN(eval_truename_file_stays_file_form);
     RUN(eval_delete_file);
     RUN(eval_delete_file_empty_directory);
+    RUN(eval_open_output_on_directory_is_an_error);
     RUN(eval_file_write_date);
     RUN(eval_file_namestring);
     RUN(eval_directory_namestring);
