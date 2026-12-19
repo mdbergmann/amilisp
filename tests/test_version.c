@@ -129,9 +129,21 @@ TEST(version_stringify_handles_two_digit_components)
 
 TEST(lisp_implementation_version_is_derived)
 {
+    /* cl_version_build: the release version, or "<full>+<n>" in a snapshot
+       build (types.h, CL_VERSION_STRING_BUILD). */
     char expected[64];
-    snprintf(expected, sizeof(expected), "\"%s\"", CL_VERSION_STRING_FULL);
+    snprintf(expected, sizeof(expected), "\"%s\"", cl_version_build);
     ASSERT_STR_EQ(expected, eval_str("(lisp-implementation-version)"));
+}
+
+TEST(build_version_is_the_release_version_without_snapshot)
+{
+    /* Nothing defines CL_VERSION_SNAPSHOT for a test build (or for a plain
+       `make host`), so the build's version is exactly major.minor.patch.
+       The "+<n>" shape is pinned by tests/test_version_snapshot.sh. */
+    ASSERT_STR_EQ(CL_VERSION_STRING_FULL, cl_version_build);
+    ASSERT_STR_EQ(CL_VERSION_STRING_FULL, CL_VERSION_STRING_BUILD);
+    ASSERT(strchr(cl_version_build, '+') == NULL);
 }
 
 TEST(lisp_implementation_version_not_truncated)
@@ -139,7 +151,7 @@ TEST(lisp_implementation_version_not_truncated)
     /* prin1 adds the two quote characters. */
     char expected[64];
     snprintf(expected, sizeof(expected), "%d",
-             (int)CL_VERSION_LEN_FULL + 2);
+             (int)strlen(cl_version_build) + 2);
     ASSERT_STR_EQ(expected, eval_str("(length (prin1-to-string"
                                      " (lisp-implementation-version)))"));
 }
@@ -191,6 +203,7 @@ int main(void)
     RUN(version_stringify_expands_macro_not_name);
     RUN(version_stringify_handles_two_digit_components);
     RUN(lisp_implementation_version_is_derived);
+    RUN(build_version_is_the_release_version_without_snapshot);
     RUN(lisp_implementation_version_not_truncated);
     RUN(lisp_implementation_version_starts_with_cache_version);
     RUN(lisp_implementation_type_unchanged);

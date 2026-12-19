@@ -237,6 +237,21 @@ $(HOST_BIN): $(HOST_OBJS)
 # measurably slower for everything else (docs/sento-bench-results-0.8.md).
 $(BUILDDIR)/core/vm.o: OBJ_CFLAGS_EXTRA = -fno-lto
 
+# Development snapshots report "<version>+<n>" (n = commits since the release
+# bump; types.h, CL_VERSION_STRING_BUILD): `make host SNAPSHOT=<n>`, which
+# scripts/make-binary-release.sh --snapshot passes.  The define goes to
+# types.o alone, and the stamp file holds the value that object was built
+# with, so a changed (or dropped) SNAPSHOT= recompiles it and relinks: the
+# next plain `make host` is a release-numbered binary again without a clean.
+SNAPSHOT ?=
+VERSION_STAMP = $(BUILDDIR)/version-snapshot.stamp
+$(VERSION_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@echo "$(SNAPSHOT)" | cmp -s - $@ || echo "$(SNAPSHOT)" > $@
+FORCE:
+$(BUILDDIR)/core/types.o: $(VERSION_STAMP)
+$(BUILDDIR)/core/types.o: OBJ_CFLAGS_EXTRA = $(if $(SNAPSHOT),-DCL_VERSION_SNAPSHOT=$(SNAPSHOT))
+
 $(BUILDDIR)/%.o: $(SRCDIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC_HOST) $(CFLAGS_HOST) $(OBJ_CFLAGS_EXTRA) -I$(SRCDIR) -MMD -MP -c -o $@ $<
@@ -312,7 +327,7 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
 SHELL_TESTS_NOARG = test_cross_wide_knob test_test_extra test_aminet_upload \
                     test_ascii_messages test_icons test_gc_arg_order \
                     test_release_clamacs_modules test_symfn_funnel \
-                    test_gc_mark_macros
+                    test_gc_mark_macros test_version_snapshot
 
 test-fast: $(TEST_BINS) host
 	@echo "=== Running tests (fast tier: skips sento/host-cold-test) ==="

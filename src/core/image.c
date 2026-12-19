@@ -137,7 +137,7 @@ static void image_fingerprint(uint8_t out[CL_IMAGE_FPRINT_LEN])
     uint64_t h4;
     int i;
 
-    h1 = fnv1a64(h1, CL_VERSION_STRING_FULL, CL_VERSION_LEN_FULL);
+    h1 = fnv1a64(h1, cl_version_build, (uint32_t)strlen(cl_version_build));
     h1 = fnv1a64_u32(h1, CL_FASL_VERSION);
     h1 = fnv1a64_u32(h1, CL_IMAGE_VERSION);
 

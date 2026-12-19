@@ -26,6 +26,10 @@ CL_Obj CL_T = CL_NIL;  /* Set properly during init by symbol/package setup */
  */
 CL_USED const char cl_version_cookie[] = CL_VERSION_TAG;
 
+/* The one expansion of CL_VERSION_STRING_BUILD (types.h): this object is
+ * the only one a changed SNAPSHOT= rebuilds. */
+const char cl_version_build[] = CL_VERSION_STRING_BUILD;
+
 CL_Obj cl_car(CL_Obj obj)
 {
     if (CL_NULL_P(obj)) return CL_NIL;

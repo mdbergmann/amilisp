@@ -4303,8 +4303,9 @@ static CL_Obj bi_lisp_implementation_type(CL_Obj *args, int n)
 static CL_Obj bi_lisp_implementation_version(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    /* Derived from CL_VERSION_* in types.h — never spell the version here. */
-    return cl_make_string(CL_VERSION_STRING_FULL, CL_VERSION_LEN_FULL);
+    /* Derived from CL_VERSION_* in types.h — never spell the version here.
+       cl_version_build is "0.13.0", or "0.13.0+<n>" in a snapshot build. */
+    return cl_make_string(cl_version_build, (uint32_t)strlen(cl_version_build));
 }
 
 static CL_Obj bi_software_type(CL_Obj *args, int n)

@@ -57,6 +57,25 @@
 #define CL_VERSION_LEN_FULL ((uint32_t)(sizeof(CL_VERSION_STRING_FULL) - 1))
 
 /*
+ * The version THIS BUILD reports: CL_VERSION_STRING_FULL for a release,
+ * and "<full>+<n>" for a development snapshot built n commits after the
+ * release bump ("0.13.0+4").  n comes from the build, never from this file:
+ * `make ... SNAPSHOT=<n>` (scripts/make-binary-release.sh --snapshot counts
+ * the commits) defines CL_VERSION_SNAPSHOT for types.c ALONE, where the
+ * string is emitted once as cl_version_build.  Only types.o is rebuilt when
+ * n changes, so nothing else may expand CL_VERSION_STRING_BUILD -- read
+ * cl_version_build (LISP-IMPLEMENTATION-VERSION and the heap image's
+ * fingerprint do).  The banner, the $VER: cookie and the FASL cache key
+ * stay on the release numbers above.
+ */
+#ifdef CL_VERSION_SNAPSHOT
+#define CL_VERSION_STRING_BUILD \
+    CL_VERSION_STRING_FULL "+" CL_VERSION_STR(CL_VERSION_SNAPSHOT)
+#else
+#define CL_VERSION_STRING_BUILD CL_VERSION_STRING_FULL
+#endif
+
+/*
  * AmigaOS version cookie.  `Version amilisp` in a Shell scans the executable
  * for a "$VER: " marker and prints the rest of the line, so the layout is
  * fixed by the OS: "$VER: <name> <version>.<revision> (<DD.MM.YYYY>)".
@@ -76,6 +95,7 @@
 #endif
 
 extern const char cl_version_cookie[];
+extern const char cl_version_build[];   /* see CL_VERSION_STRING_BUILD */
 
 /*
  * setjmp() buffer-overrun guard (MorphOS PPC).

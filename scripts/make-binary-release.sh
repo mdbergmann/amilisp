@@ -118,8 +118,11 @@
 #
 #   --snapshot     AmigaOS-only development snapshot of the working tree:
 #                  no bin/mos/ (no MorphOS inputs needed), staged and
-#                  archived as amilisp-<version>-snapshot-<git short sha>
+#                  archived as amilisp-<version>+<n>-snapshot-<git short sha>
 #                  so it never masquerades as, or overwrites, a release.
+#                  <n> is the number of commits since the minor version's
+#                  release bump; the binaries carry it too
+#                  ((lisp-implementation-version) => "0.13.0+4").
 #                  Everything else (FASLs, heap images, smoke test) is the
 #                  release procedure.
 #   --with-mos     With --snapshot: package bin/mos/ after all, from the
@@ -184,18 +187,37 @@ VERSION="$VMAJOR.$VMINOR.$VPATCH"
 
 REL="amilisp-$VERSION"
 SNAPSHOT_ID=""
+# What the binaries must answer to (lisp-implementation-version), and the
+# SNAPSHOT= the three builds get: a snapshot counts the commits since this
+# minor version's release bump and reports "<version>+<n>" (types.h,
+# CL_VERSION_STRING_BUILD), so two snapshots of one cycle tell themselves
+# apart -- in the REPL, in Clamacs' About window, in the archive's name.
+# The base is the bump COMMIT, found by its subject among HEAD's ancestors,
+# never the tag: after a history rewrite a tag is no ancestor (CLAUDE.md).
+BUILD_VERSION="$VERSION"
+SNAPSHOT_MAKE=""
 if [ "$SNAPSHOT" = 1 ]; then
+    BUMP="$(git log -1 --format=%H --grep="^chore(release): bump version to $VMAJOR\\.$VMINOR\$")"
+    [ -n "$BUMP" ] || {
+        echo "ERROR: no 'chore(release): bump version to $VMAJOR.$VMINOR' commit among HEAD's" >&2
+        echo "       ancestors -- cannot count the snapshot's commits since the release." >&2
+        exit 1; }
+    SNAPSHOT_COMMITS="$(git rev-list --count "$BUMP..HEAD")"
+    if [ "$SNAPSHOT_COMMITS" -gt 0 ]; then
+        BUILD_VERSION="$VERSION+$SNAPSHOT_COMMITS"
+        SNAPSHOT_MAKE="SNAPSHOT=$SNAPSHOT_COMMITS"
+    fi
     SNAPSHOT_ID="$(git rev-parse --short HEAD)"
     git diff --quiet HEAD 2>/dev/null || SNAPSHOT_ID="$SNAPSHOT_ID-dirty"
-    REL="$REL-snapshot-$SNAPSHOT_ID"
+    REL="amilisp-$BUILD_VERSION-snapshot-$SNAPSHOT_ID"
 fi
 OUT="$ROOT/build/release"
 STAGE="$OUT/$REL"
 
 if [ "$SNAPSHOT" = 1 ] && [ "$WITH_MOS" = 1 ]; then
-    echo "=== AmiLisp AmigaOS + MorphOS snapshot $VERSION ($SNAPSHOT_ID) ==="
+    echo "=== AmiLisp AmigaOS + MorphOS snapshot $BUILD_VERSION ($SNAPSHOT_ID) ==="
 elif [ "$SNAPSHOT" = 1 ]; then
-    echo "=== AmiLisp AmigaOS snapshot $VERSION ($SNAPSHOT_ID) ==="
+    echo "=== AmiLisp AmigaOS snapshot $BUILD_VERSION ($SNAPSHOT_ID) ==="
 else
     echo "=== AmiLisp binary release $VERSION ==="
 fi
@@ -232,13 +254,16 @@ fi
 
 # --- build ----------------------------------------------------------------
 echo "--- Building host binary (FASL compiler) ---"
-make host
+# SNAPSHOT_MAKE is empty for a release -- and must be passed even then: it
+# is what turns a snapshot-numbered binary left in the build directory back
+# into a release-numbered one.
+make host SNAPSHOT= $SNAPSHOT_MAKE
 
 echo "--- Cross-compiling AmigaOS 3 binary (soft-float) ---"
-make -f Makefile.cross amiga
+make -f Makefile.cross amiga SNAPSHOT= $SNAPSHOT_MAKE
 
 echo "--- Cross-compiling AmigaOS 3 binary (hard-float, FPU=1) ---"
-make -f Makefile.cross amiga FPU=1
+make -f Makefile.cross amiga FPU=1 SNAPSHOT= $SNAPSHOT_MAKE
 
 HOST_BIN="$ROOT/build/host/amilisp"
 AOS3_BIN="$ROOT/build/cross/amilisp"
@@ -352,8 +377,8 @@ for t in aos3 aos3-fpu; do
     echo "--- Saving + verifying $REL/bin/$t/amilisp.img in FS-UAE ---"
     verify/realamiga/make-image.sh "$REL_DIR/bin/$t" "$REL_DIR" \
         || { echo "ERROR: heap image for bin/$t not produced" >&2; exit 1; }
-    grep -q "^IMAGE-VERSION $VERSION" build/amiga/image.log || {
-        echo "ERROR: the bin/$t image run reported another version than $VERSION — see build/amiga/image.log" >&2
+    grep -qFx "IMAGE-VERSION $BUILD_VERSION" build/amiga/image.log || {
+        echo "ERROR: the bin/$t image run reported another version than $BUILD_VERSION — see build/amiga/image.log" >&2
         exit 1; }
 done
 [ "$WITH_MOS" = 0 ] || cp "$MOS_IMG" "$STAGE/bin/mos/amilisp.img"
@@ -365,8 +390,8 @@ for t in aos3 aos3-fpu; do
     echo "--- Saving + verifying $REL/bin/$t/clamacs.img in FS-UAE ---"
     verify/realamiga/make-editor-image.sh "$REL_DIR/bin/$t" "$REL_DIR" \
         || { echo "ERROR: Clamacs heap image for bin/$t not produced" >&2; exit 1; }
-    grep -q "^IMAGE-VERSION $VERSION" build/amiga/editor-image.log || {
-        echo "ERROR: the bin/$t Clamacs image run reported another version than $VERSION — see build/amiga/editor-image.log" >&2
+    grep -qFx "IMAGE-VERSION $BUILD_VERSION" build/amiga/editor-image.log || {
+        echo "ERROR: the bin/$t Clamacs image run reported another version than $BUILD_VERSION — see build/amiga/editor-image.log" >&2
         exit 1; }
 done
 [ "$WITH_MOS" = 0 ] || cp "$CLAMACS_MOS_IMG" "$STAGE/bin/mos/clamacs.img"
@@ -421,14 +446,14 @@ cp icons/Drawer.info "$OUT/$REL.info"
 
 if [ "$SNAPSHOT" = 1 ] && [ "$WITH_MOS" = 1 ]; then
     cat > "$STAGE/SNAPSHOT.txt" <<EOF
-*** DEVELOPMENT SNAPSHOT of AmiLisp $VERSION -- not a release ***
+*** DEVELOPMENT SNAPSHOT of AmiLisp $BUILD_VERSION -- not a release ***
 
 Built from commit $SNAPSHOT_ID on $(date +%Y-%m-%d), AmigaOS and MorphOS
 binaries.  Everything else is the release layout.
 EOF
 elif [ "$SNAPSHOT" = 1 ]; then
     cat > "$STAGE/SNAPSHOT.txt" <<EOF
-*** DEVELOPMENT SNAPSHOT of AmiLisp $VERSION -- not a release ***
+*** DEVELOPMENT SNAPSHOT of AmiLisp $BUILD_VERSION -- not a release ***
 
 Built from commit $SNAPSHOT_ID on $(date +%Y-%m-%d), AmigaOS binaries only:
 there is no bin/mos/ in this package, and the MorphOS lines of
@@ -488,7 +513,7 @@ if [ "$SMOKE" = 1 ]; then
         --eval '(require "amiga/reaction")' \
         --eval '(format t "MEMF-CHIP ~a~%" (symbol-value (find-symbol "+MEMF-CHIP+" "AMIGA.RAW.EXEC")))' \
         --eval '(format t "SMOKE-OK ~a~%" (lisp-implementation-version))' \
-        --eval '(quit)' ) | tee "$OUT/smoke.log" | grep -q "SMOKE-OK $VERSION" || {
+        --eval '(quit)' ) | tee "$OUT/smoke.log" | grep -qFx "SMOKE-OK $BUILD_VERSION" || {
         echo "ERROR: smoke test failed — see $OUT/smoke.log" >&2; exit 1; }
     grep -q "^IMAGE-RESTORED T" "$OUT/smoke.log" || {
         echo "ERROR: the smoke session did not come from bin/aos3/amilisp.img — see $OUT/smoke.log" >&2
@@ -498,7 +523,7 @@ if [ "$SMOKE" = 1 ]; then
     ( cd "$SMOKEDIR" && AMILISP_NO_USERINIT=1 AMILISP_HOME= $TIMEOUT \
         "$SMOKEDIR/rel/bin/aos3/amilisp" --non-interactive --no-image \
         --eval '(format t "FASL-BOOT ~a ~a~%" ext:*image-restored-p* (lisp-implementation-version))' \
-        --eval '(quit)' ) | tee "$OUT/smoke-noimage.log" | grep -q "^FASL-BOOT NIL $VERSION" || {
+        --eval '(quit)' ) | tee "$OUT/smoke-noimage.log" | grep -qFx "FASL-BOOT NIL $BUILD_VERSION" || {
         echo "ERROR: --no-image FASL boot of the release layout failed — see $OUT/smoke-noimage.log" >&2
         exit 1; }
     # The cl+ssl shim must resolve out of the release's own lib/shims/ —
@@ -616,4 +641,4 @@ else
 fi
 
 echo "=== Done ==="
-ls -lh "$OUT" | grep -E "$REL" || true
+ls -lh "$OUT" | grep -F "$REL" || true

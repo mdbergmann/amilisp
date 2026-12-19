@@ -597,7 +597,13 @@ On AmigaOS the binary also carries a standard `$VER:` cookie, so the Shell's
 amilisp 0.13 (14.12.2026)
 ```
 
-See `tests/test_version.c` for the full contract.
+A development snapshot (`scripts/make-binary-release.sh --snapshot`) adds
+the number of commits since the release to the version: `"0.13.0+4"` is
+four commits after 0.13.0.  The archive carries the same number in its
+name (`amilisp-0.13.0+4-snapshot-<commit>`).
+
+See `tests/test_version.c` and `tests/test_version_snapshot.sh` for the
+full contract.
 
 ### Loading source and FASL files
 

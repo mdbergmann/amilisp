@@ -238,6 +238,18 @@ $(BUILDDIR)/amilisp: $(ALL_OBJS)
 	@# it; image-amiga writes a fresh one.
 	@rm -f $(BUILDDIR)/amilisp.img
 
+# SNAPSHOT=<n>: a development snapshot reporting "<version>+<n>" (see the
+# host Makefile and types.h, CL_VERSION_STRING_BUILD).  types.o alone takes
+# the define and is rebuilt whenever the value differs from the stamp's.
+SNAPSHOT ?=
+VERSION_STAMP = $(BUILDDIR)/version-snapshot.stamp
+$(VERSION_STAMP): FORCE
+	@mkdir -p $(dir $@)
+	@echo "$(SNAPSHOT)" | cmp -s - $@ || echo "$(SNAPSHOT)" > $@
+FORCE:
+$(BUILDDIR)/core/types.o: $(VERSION_STAMP)
+$(BUILDDIR)/core/types.o: CFLAGS += $(if $(SNAPSHOT),-DCL_VERSION_SNAPSHOT=$(SNAPSHOT))
+
 $(BUILDDIR)/%.o: $(SRCDIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(SRCDIR) -MMD -MP -c -o $@ $<
