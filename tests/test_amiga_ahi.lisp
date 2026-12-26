@@ -145,7 +145,12 @@
 (check "host-ahi-unarmed-play-errors" t
   (error-mentions "not open" (lambda () (amiga.ahi:play nil 0 :sound 0 :frequency 8000))))
 
-;;; --- the example loads (all of its code compiles) and bows out ---
+;;; --- the examples load (all of their code compiles) and bow out ---
+(check "example-audio-play-loads-and-bows-out" t
+  (let ((output (with-output-to-string (*standard-output*)
+                  (load "examples/amiga/audio/audio-play.lisp"))))
+    (and (search "not available" output) t)))
+
 (check "example-ahi-play-loads-and-bows-out" t
   (let ((output (with-output-to-string (*standard-output*)
                   (load "examples/amiga/audio/ahi-play.lisp"))))

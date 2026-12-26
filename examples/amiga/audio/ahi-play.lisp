@@ -10,9 +10,8 @@
 ;;; the program drives every channel.  RUN returns a plist of what it
 ;;; did.  Without ahi.device it says so and returns NIL.
 ;;;
-;;; The plain-Paula counterpart of the first part is AMIGA.AUDIO's
-;;; PLAY-SAMPLE (see tests/amiga/test-audio.lisp): chip RAM, one Paula
-;;; channel, no AHI needed.
+;;; The plain-Paula counterpart is audio-play.lisp beside this file
+;;; (AMIGA.AUDIO): chip RAM, the four Paula channels, no AHI needed.
 
 (require "amiga/ahi")
 

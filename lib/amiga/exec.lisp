@@ -28,7 +28,7 @@
    "CREATE-MSG-PORT" "DELETE-MSG-PORT"
    "CREATE-IO-REQUEST" "DELETE-IO-REQUEST"
    "OPEN-DEVICE" "CLOSE-DEVICE"
-   "DO-IO" "SEND-IO" "CHECK-IO" "WAIT-IO" "ABORT-IO"
+   "DO-IO" "SEND-IO" "BEGIN-IO" "CHECK-IO" "WAIT-IO" "ABORT-IO"
    "IO-REQUEST-DEVICE" "IO-REQUEST-ERROR"))
 
 (in-package "AMIGA.EXEC")
@@ -176,6 +176,22 @@ non-blocking road."
   "exec SendIO: start the request IO asynchronously.  Poll it with
 CHECK-IO, take it back with WAIT-IO.  Returns NIL."
   (%exec +lvo-send-io+ (list :a1 io))
+  nil)
+
+(defconstant +dev-begin-io+ -30)       ; every device's BeginIO vector (exec/io.i), A1 io
+(defconstant +ln-type+ 8)              ; exec/nodes.h: UBYTE ln_Type of the message node
+(defconstant +nt-message+ 5)           ; exec/nodes.h: a message in transit
+
+(defun begin-io (io)
+  "Start the request IO asynchronously through the device's own BeginIO
+vector, leaving io_Flags as the caller set them -- exec's SendIO clears
+them, so a command with device-specific flags (audio.device's
+ADIOF_PERVOL) has to go out this way (amiga.lib's BeginIO).  Set
+io_Flags on every use, IOF_QUICK clear.  Reclaim as after SEND-IO.
+Returns NIL."
+  ;; a reused request still says NT_REPLYMSG, which CheckIO takes for done
+  (ffi:poke-u8 io +nt-message+ +ln-type+)
+  (amiga:call-library (io-request-device io) +dev-begin-io+ (list :a1 io))
   nil)
 
 (defun check-io (io)

@@ -1800,7 +1800,7 @@ AmiLisp talks to the OS through Lisp modules loaded on demand via `require`, at 
 | `(require "ffi")` | `FFI` | Foreign pointers, typed peek/poke, defcstruct, callbacks (all platforms); dlopen/libffi calls (host) |
 | `(require "amiga/ffi")` | `AMIGA.FFI` | Tag lists, defcfun, with-library, open-library-or-die, library-version, `make-hook` / `make-dispatcher` — `struct Hook`s and BOOPSI dispatchers that call Lisp (AmigaOS) |
 | `(require "amiga/raw/<lib>")` | `AMIGA.RAW.<LIB>` | Generated 1:1 bindings for every OS library (`exec`, `dos`, `intuition`, `graphics`, `utility`, `asl`, `locale`, `iffparse`, `datatypes`, `rexxsyslib`, …), the ReAction classes (`gadgets/button`, `gadgets/layout`, `images/bevel`, `classes/window`, …), device/resource tables (`timer`, `cia`, …), header-only constant/struct modules (`devices/audio`, `hardware/custom`, `reaction/reaction`, …) and the MUI custom-class headers (`mui/tron`, …) — see above |
-| `(require "amiga/exec")` | `AMIGA.EXEC` | AvailMem/MEMF_* memory introspection, chip-RAM upload helper, the exec device-I/O calls (`open-device`, `create-io-request`, `send-io` / `check-io` / `wait-io` / `abort-io`, `do-io`) |
+| `(require "amiga/exec")` | `AMIGA.EXEC` | AvailMem/MEMF_* memory introspection, chip-RAM upload helper, the exec device-I/O calls (`open-device`, `create-io-request`, `send-io` / `begin-io` / `check-io` / `wait-io` / `abort-io`, `do-io`) |
 | `(require "amiga/intuition")` | `AMIGA.INTUITION` | Windows, screens, IDCMP events, public screens, pointer sprites |
 | `(require "amiga/graphics")` | `AMIGA.GFX` | Drawing, text, fonts, offscreen bitmaps and blits, planar upload |
 | `(require "amiga/gadtools")` | `AMIGA.GADTOOLS` | Gadgets, menus, bevel boxes, VisualInfo |
@@ -1821,8 +1821,9 @@ examples of every export.  `AMIGA.AUDIO` is exercised the same way by
 `amiga.exec:alloc-chip-bytes`, start it with `play-sample`
 (`period-for-rate` converts a Hz sample rate to a Paula period), poll
 with `playing-p`, cut it off with `stop-sample`.  Playback never
-blocks: requests go out via `SendIO` and are reclaimed with
-`CheckIO`/`AbortIO`.
+blocks: requests go out via `BeginIO` and are reclaimed with
+`CheckIO`/`AbortIO`.  `examples/amiga/audio/audio-play.lisp` is a
+program using it, a short tune on the four Paula channels.
 
 `AMIGA.AHI` is the same shape over AHI, and strictly opt-in: nothing
 loads or probes ahi.device unless a program `(require "amiga/ahi")`s
@@ -2621,7 +2622,7 @@ examples/
   amiga/          AmigaOS / MorphOS examples
     arexx/          ARexx client + CygnusEd macro (amilisp.rexx, load-current-file.ced)
     asyncio/        Async file copy
-    audio/          AHI playback
+    audio/          Paula (audio.device) and AHI playback
     gfx/            Graphics demos (bouncing-lines, doublebuffer, sprite, screenshot)
     iff/            IFF writer/lister (sift)
     mui/            MUI examples (hello, the MUI 3.8 SDK demos, custom classes, hooks)

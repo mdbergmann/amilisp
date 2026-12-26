@@ -3,7 +3,7 @@
 ;;; Loaded via (require "amiga/audio").
 ;;; Allocates a Paula channel through audio.device and plays 8-bit
 ;;; signed samples from chip RAM.  Playback is strictly non-blocking:
-;;; a sound is started with SendIO and reclaimed with CheckIO/AbortIO
+;;; a sound is started with BeginIO and reclaimed with CheckIO/AbortIO
 ;;; — WAIT-IO is only ever issued once the request is complete or
 ;;; aborted, so no call here stalls the caller (or the stop-the-world
 ;;; GC) for the duration of a sample.
@@ -63,14 +63,7 @@
 
 (defconstant +max-precedence+ 127
   "ADALLOC_MAXPREC -- the highest allocation precedence; a channel held
-at it cannot be stolen (nothing can steal a channel of equal or greater
-precedence).  On m68k PLAY-SAMPLE writes the channel's Paula period and
-volume registers by hand (this AmigaOS ignores ADIOF_PERVOL), and the
-audio.device autodoc is explicit that a caller storing directly to the
-hardware registers must lock the channel or hold it at max precedence so
-it cannot be stolen out from under the poke.  OPEN-AUDIO takes the latter
-road -- a field on the allocation, no extra (and, on this device,
-hang-prone) synchronous command.")
+at it cannot be stolen.")
 
 ;;; Paula's per-channel length register counts 16-bit words, so one
 ;;; request carries at most 65536 words of sample data (NDK audio.doc:
@@ -106,13 +99,7 @@ hardware minimum of 124 (about 28.6 kHz)."
 handle, or NIL if no channel (or no audio.device) is available.
 PRECEDENCE (-128..127) is the allocation priority; equal-or-louder
 users can steal the channel back.  Never blocks: allocation runs with
-ADIOF_NOWAIT.
-
-On m68k PRECEDENCE is a hint only: because PLAY-SAMPLE pokes the
-channel's Paula registers directly there, the channel is always
-allocated at +MAX-PRECEDENCE+ so it cannot be stolen (see that
-constant).  Off m68k there is no poke and PRECEDENCE is honoured as
-given."
+ADIOF_NOWAIT."
   (let ((port nil) (io nil) (chanmap nil) (ok nil))
     (unwind-protect
         (progn
@@ -126,19 +113,7 @@ given."
           ;; channel suits us.
           (setf chanmap (ffi:alloc-foreign 4))
           (ffi:poke-bytes chanmap #(1 2 4 8))
-          ;; m68k pokes this channel's Paula registers in PLAY-SAMPLE, so
-          ;; it must be un-stealable — hold it at max precedence and let the
-          ;; caller's softer hint go.  Off m68k, honour PRECEDENCE as asked.
-          ;; Checked against *FEATURES* at runtime, not #+m68k: this file
-          ;; ships as a host-precompiled FASL (see scripts/make-binary-
-          ;; release.sh), and a reader conditional would bake in whichever
-          ;; branch the host compiling it resolved, not the machine that
-          ;; later loads it.
-          (setf (ioaudio-ln-pri io)
-                (logand (if (find :m68k *features*)
-                            +max-precedence+
-                            precedence)
-                        #xFF))
+          (setf (ioaudio-ln-pri io) (logand precedence #xFF))
           (setf (ioaudio-flags io) +adiof-nowait+)
           (setf (ioaudio-data io) (ffi:foreign-pointer-address chanmap))
           (setf (ioaudio-length io) 4)
@@ -177,42 +152,6 @@ request as a side effect once the device has finished with it."
   (%reclaim audio)
   nil)
 
-;;; Period/volume without trusting ADIOF_PERVOL.
-;;;
-;;; The flag is meant to make audio.device take ioa_Period and ioa_Volume
-;;; from the CMD_WRITE request.  On AmigaOS 3.2 it does not: the device
-;;; ignores both and plays the channel at whatever its Paula period and
-;;; volume registers already hold — and a freshly allocated channel holds
-;;; volume 0, so the very first write on it is silent.  Verified by ear
-;;; and by playback timing on FS-UAE and on real Vampire/AOS 3.2 hardware:
-;;; a request carrying period 443 and volume 64 played at the wrong period
-;;; and dead silent until AUDxVOL was set by hand, after which a request
-;;; with NO flag played correctly.  So on m68k, PLAY-SAMPLE sets the
-;;; channel's Paula registers itself just before the write; the flag stays
-;;; set too, harmless on any device that does honour it.  The PPC ports
-;;; have no Paula at all, so this is m68k-only and they keep the flag path.
-
-(defun %channel-reg-base (mask)
-  "Byte offset (add to #xDFF000) of the Paula register block for the
-channel OpenDevice allocated, given ioa_Unit MASK (1, 2, 4 or 8): AUD0 at
-#xA0, then +16 per channel.  NIL for a mask that names no single channel."
-  (let ((ch (position mask '(1 2 4 8))))
-    (when ch (+ #xA0 (* ch 16)))))
-
-;;; Defined on every platform (it is only FFI pokes) but called just
-;;; under a runtime m68k guard in PLAY-SAMPLE — never gated with #+m68k,
-;;; so the one host-compiled lib/amiga FASL keeps it for the m68k target
-;;; that loads it (same reason as OPEN-AUDIO's precedence).
-(defun %poke-channel-pervol (mask period volume)
-  "Write AUDxPER and AUDxVOL for channel MASK straight to the custom
-registers (AUDxPER at block+6, AUDxVOL at block+8).  Meaningful only on
-m68k (Paula); PLAY-SAMPLE calls it only there."
-  (let ((base (%channel-reg-base mask)))
-    (when base
-      (let ((custom (ffi:make-foreign-pointer #xDFF000 #x200)))
-        (ffi:poke-u16 custom period (+ base 6))
-        (ffi:poke-u16 custom volume (+ base 8))))))
-
 (defun play-sample (audio chip-data length &key (period 443)
                                                 (volume +max-volume+)
                                                 (cycles 1))
@@ -234,17 +173,13 @@ the write was queued, NIL if the device rejected it."
     (setf (ioaudio-period io) period)
     (setf (ioaudio-volume io) (min +max-volume+ (max 0 volume)))
     (setf (ioaudio-cycles io) cycles)
-    ;; this AmigaOS ignores ADIOF_PERVOL — set the channel's Paula
-    ;; period/volume ourselves so the write is not silent (see above).
-    ;; Runtime *FEATURES*, not #+m68k: this file ships as one host-compiled
-    ;; FASL, so the m68k branch must survive to the m68k machine that loads
-    ;; it (a #+m68k would resolve on the host that built the FASL).
-    (when (find :m68k *features*)
-      (%poke-channel-pervol (ioaudio-unit io) period
-                            (min +max-volume+ (max 0 volume))))
-    (amiga.exec:send-io io)
+    ;; BeginIO, never SendIO: SendIO clears io_Flags, and a write without
+    ;; ADIOF_PERVOL keeps the channel's old volume and period -- and, right
+    ;; after a stopped one, its old data pointer and length too (audio.doc,
+    ;; CMD_WRITE BUGS), i.e. it plays stray chip RAM.
+    (amiga.exec:begin-io io)
     (setf (audio-pending audio) t)
-    ;; SendIO has no return value; a rejected request comes back
+    ;; BeginIO has no return value; a rejected request comes back
     ;; completed with io_Error set.
     (if (and (amiga.exec:check-io io)
              (not (zerop (ioaudio-error io))))

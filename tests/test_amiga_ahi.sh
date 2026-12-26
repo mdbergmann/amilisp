@@ -4,7 +4,8 @@
 # generated AMIGA.RAW.AHI table it builds on) loads, that OPEN-AHI answers
 # NIL without AmigaOS, the pure helpers, the argument checks, the refusals
 # of the function interface while nothing is open, and that
-# examples/amiga/audio/ahi-play.lisp compiles and bows out.  The
+# examples/amiga/audio/ahi-play.lisp and its audio.device sibling
+# audio-play.lisp compile and bow out.  The
 # functional half needs ahi.device and runs on the Amiga in
 # tests/amiga/test-ahi.lisp.
 #

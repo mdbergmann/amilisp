@@ -44,26 +44,9 @@
 (defparameter *audio-test-max-chip*
   (amiga.exec:alloc-chip-bytes *audio-test-max-wave*))
 
-; --- Paula register math for the ADIOF_PERVOL workaround ---
-; This AmigaOS's audio.device ignores ioa_Period/ioa_Volume in a
-; CMD_WRITE (verified on FS-UAE and real Vampire/AOS 3.2), so
-; PLAY-SAMPLE sets the channel's Paula registers itself.
-; %CHANNEL-REG-BASE is the offset of a channel's register block from
-; #xDFF000: AUD0 at #xA0, then +16 per channel; NIL for a mask naming
-; no single channel.  Pure arithmetic, so it is checked directly.
-(check "audio-reg-base-ch0" #xA0 (amiga.audio::%channel-reg-base 1))
-(check "audio-reg-base-ch1" #xB0 (amiga.audio::%channel-reg-base 2))
-(check "audio-reg-base-ch2" #xC0 (amiga.audio::%channel-reg-base 4))
-(check "audio-reg-base-ch3" #xD0 (amiga.audio::%channel-reg-base 8))
-(check "audio-reg-base-multi-mask-nil" nil (amiga.audio::%channel-reg-base 3))
-(check "audio-reg-base-zero-mask-nil" nil (amiga.audio::%channel-reg-base 0))
-
 ; MorphOS machines have no Paula and may lack audio.device entirely;
 ; OPEN-AUDIO then returns NIL cleanly.  Skip the device tests there
 ; instead of failing them — on m68k a NIL open is a real regression.
-; (The device checks below run PLAY-SAMPLE on a freshly opened channel —
-; the exact scenario the register workaround fixes — so they also
-; exercise %POKE-CHANNEL-PERVOL on m68k.)
 (defparameter *audio-available* nil)
 
 (let ((audio (amiga.audio:open-audio)))
@@ -75,60 +58,42 @@
     (check "audio-channel-mask-is-one-channel" t
       (not (null (member (amiga.audio:audio-channel-mask audio) '(1 2 4 8)))))
 
-    ; A channel whose Paula registers PLAY-SAMPLE pokes must be
-    ; un-stealable (audio.device autodoc: direct register writes require a
-    ; locked or max-precedence channel).  On m68k OPEN-AUDIO pins any
-    ; allocation to +MAX-PRECEDENCE+ and lets the caller's softer hint go;
-    ; off m68k there is no poke, so the hint is honoured as given.  ln_Pri
-    ; is the message node's priority (IOAudio offset 9), the field
-    ; OpenDevice/ADCMD_ALLOCATE reads for the allocation precedence.
+    ; The allocation precedence is the caller's: ln_Pri is the message
+    ; node's priority, the field OpenDevice/ADCMD_ALLOCATE reads.
     (let ((lowpri (amiga.audio:open-audio :precedence -50)))
       (when lowpri
-        (check "audio-precedence-pinned"
-               #+m68k amiga.audio:+max-precedence+ #-m68k -50
+        (check "audio-precedence-honoured" -50
                (amiga.audio::ioaudio-ln-pri (amiga.audio::audio-io lowpri)))
         (amiga.audio:close-audio lowpri)))
 
-    ; Full second queued: still audibly playing right after SendIO.
+    ; Full second queued: still audibly playing right after BeginIO.
     (check "audio-play-sample-queues" t
       (amiga.audio:play-sample audio *audio-test-chip* 8000
                                :period (amiga.audio:period-for-rate 8000)))
+    ; ADIOF_PERVOL must reach the device.  Sent with SendIO, which clears
+    ; io_Flags, the write kept the channel's old volume, period and even
+    ; data pointer: noise from stray chip RAM, and no completion for ~10 s.
+    (check "audio-write-keeps-pervol-flag" amiga.audio::+adiof-pervol+
+      (logand (amiga.audio::ioaudio-flags (amiga.audio::audio-io audio))
+              amiga.audio::+adiof-pervol+))
     (check "audio-playing-after-start" t (amiga.audio:playing-p audio))
     (check "audio-stop-sample" nil (amiga.audio:stop-sample audio))
     (check "audio-not-playing-after-stop" nil (amiga.audio:playing-p audio))
 
-    ; A full-second one-shot completes on its own within 3 s of polling --
-    ; on the first attempt on real Paula (Vampire/AOS 3.2), within five
-    ; attempts anywhere.  The attempts are for FS-UAE and they come BEFORE
-    ; the 50 ms check on purpose: on a fresh FS-UAE boot audio.device's
-    ; CMD_WRITEs do not complete at all (DMA and the channel interrupt are
-    ; on, yet Paula's AUDx request never rises) until the emulator has
-    ; produced about 10.5 s of audio DMA in that session, whatever the
-    ; sample lengths; from then on every one-shot, down to 2 bytes,
-    ; completes within a few ticks until the emulator quits.  Measured
-    ; 2026-10-21 over three fresh boots (one of them after a 5 min wait):
-    ; the first completion came after three failed attempts plus 1.3-2.8 s
-    ; of a fourth, 10.3-10.9 s of DMA in all; a single 1 s one-shot with a
-    ; 5 s budget timed out as the first write.  The short check below
-    ; stays the strict 2 s spec on every m68k machine; this one is the
-    ; device assertion that precedes it and, in the emulator, the warm-up.
+    ; A full-second one-shot, the first to run out on this channel, takes
+    ; its second -- neither longer nor shorter, so the period is ours.
     #+m68k
-    (check "audio-long-sample-completes" t
-      (let ((done nil))
-        (dotimes (attempt 5)
-          (amiga.audio:play-sample audio *audio-test-chip* 8000)
-          (dotimes (i 150)
-            (unless (amiga.audio:playing-p audio)
-              (setq done t)
-              (return))
-            (audio-test-delay 1))
-          (when done
-            (when (plusp attempt)
-              (format t "NOTE: audio.device's first one-shot completed on attempt ~D (the emulator's audio warm-up)~%"
-                      (1+ attempt)))
+    (check "audio-long-sample-completes-in-time" t
+      (let ((start (get-internal-real-time)) (secs nil))
+        (amiga.audio:play-sample audio *audio-test-chip* 8000)
+        (dotimes (i 150)
+          (unless (amiga.audio:playing-p audio)
+            (setq secs (/ (- (get-internal-real-time) start)
+                          internal-time-units-per-second))
             (return))
-          (amiga.audio:stop-sample audio))
-        done))
+          (audio-test-delay 1))
+        (amiga.audio:stop-sample audio)
+        (or (and secs (< 0.8 secs 1.6)) secs)))
 
     ; A short one-shot (~50 ms) completes on its own within 2 s of polling.
     #+m68k
@@ -224,6 +189,14 @@
   (check "audio-with-audio-reopens" t
     (amiga.audio:with-audio (a)
       (not (null (member (amiga.audio:audio-channel-mask a) '(1 2 4 8)))))))
+
+; The example program: loading it plays the tune on every free channel, and
+; a second RUN (about 15 s each) finds all four given back and says what it did.
+#+m68k
+(check "example-audio-play" '(:channels 4 :played t :bell-ended t)
+  (progn
+    (load "examples/amiga/audio/audio-play.lisp")
+    (funcall (find-symbol "RUN" "AUDIO-PLAY"))))
 
 (amiga:free-chip *audio-test-chip*)
 (amiga:free-chip *audio-test-max-chip*)

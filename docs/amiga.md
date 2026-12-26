@@ -133,6 +133,7 @@ README.
 | `(create-io-request port size)` / `(delete-io-request io)` | function | A zeroed `size`-byte I/O request replying to `port` (or `NIL`) / free it |
 | `(open-device name unit io &optional (flags 0))` / `(close-device io)` | function | OpenDevice by name (a Lisp string) on the request; returns the `io_Error` code, 0 on success / CloseDevice |
 | `(send-io io)` / `(check-io io)` / `(wait-io io)` / `(abort-io io)` / `(do-io io)` | function | The asynchronous quartet — start a request, true once it completed, take it back (returns `io_Error`), ask the device to abort it — and the synchronous DoIO |
+| `(begin-io io)` | function | Start a request like `send-io`, but through the device's own BeginIO vector, which keeps the `io_Flags` the caller set (`SendIO` clears them) — for commands with device-specific flags |
 | `(io-request-device io)` / `(io-request-error io)` | function | The device base OpenDevice stored in the request (a foreign pointer — ahi.device's functions are called through it) / its `io_Error` byte |
 
 `AMIGA.AUDIO` and `AMIGA.AHI` are the device-I/O calls in use, end to end.
@@ -455,7 +456,7 @@ Legal only on a standard planar BitMap: one from `alloc-bitmap` with no
 Allocates a Paula channel through audio.device and plays 8-bit signed samples
 from chip RAM. Playback is strictly non-blocking: no call here stalls the
 caller for the duration of a sample. See `tests/amiga/test-audio.lisp` for
-usage end-to-end.
+usage end-to-end and `examples/amiga/audio/audio-play.lisp` for a program.
 
 | Signature | Kind | Description |
 |-----------|------|-------------|
@@ -468,7 +469,7 @@ usage end-to-end.
 | `(playing-p audio)` | function | True while the last `play-sample` is still sounding |
 | `(period-for-rate rate)` | function | Paula period for a sample `rate` in Hz (PAL clock) |
 
-- **Constants:** `+max-volume+` (64), `+max-sample-bytes+` (131072), `+max-precedence+` (127 — the highest allocation precedence; a channel held at it cannot be stolen, and on m68k `open-audio` always allocates at it).
+- **Constants:** `+max-volume+` (64), `+max-sample-bytes+` (131072), `+max-precedence+` (127 — the highest allocation precedence; a channel held at it cannot be stolen).
 
 ---
 
@@ -781,7 +782,8 @@ examples — all run and photographed
 unattended by `verify/realamiga/run-examples.sh`, together with the
 graphics examples (`tests/amiga/test-gfx-examples.lisp` runs those in the
 suite, `tests/test_amiga_gfx_examples.sh` load-checks them on the host);
-`tests/amiga/test-audio.lisp` covers `AMIGA.AUDIO`;
+`tests/amiga/test-audio.lisp` covers `AMIGA.AUDIO`,
+`examples/amiga/audio/audio-play.lisp` being its worked example;
 `tests/amiga/test-ahi.lisp` covers `AMIGA.AHI` (skipping the device
 checks where AHI is absent), `examples/amiga/audio/ahi-play.lisp` being
 its worked example;
