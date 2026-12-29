@@ -66,7 +66,7 @@ CL_Obj condition_hierarchy = CL_NIL;
  * print-object hook doing one TYPEP per printed node, a single log4cl log
  * line took ~60s while holding the appender lock, stalling every logging
  * thread (diagnosed 2026-07-14 via AMILISP_LOCK_DIAG + in-container gdb). */
-static CL_AlistIndex cond_index = { &condition_hierarchy, NULL, 0, 0, 0 };
+static CL_AlistIndex cond_index = { &condition_hierarchy, NULL, 0, 0, 0, 0 };
 
 /* Compaction moved the index's key symbols and entry conses — mark it
  * stale (called from the compaction update phase, world stopped). */

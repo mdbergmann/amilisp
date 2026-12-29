@@ -1552,6 +1552,87 @@ TEST(serialize_string_and_vector_sharing_preserved)
     CL_GC_UNPROTECT(3);
 }
 
+/* The shared-object tables of writer and reader start small and grow: ids on
+ * both sides of every doubling must resolve to their own object, and a small
+ * unit must not pay for a table sized for 65535 entries. */
+TEST(serialize_shared_table_grows)
+{
+    enum { N = 1000 };
+    static uint8_t buf[64 * 1024];
+    CL_FaslWriter w;
+    CL_FaslReader r;
+    CL_Obj vec, result;
+    char name[16];
+    int i;
+
+    vec = cl_make_vector(2 * N);
+    CL_GC_PROTECT(vec);
+    for (i = 0; i < N; i++) {
+        CL_Obj s;
+        int len = snprintf(name, sizeof(name), "s%d", i);
+        s = cl_make_string(name, (uint32_t)len);
+        ((CL_Vector *)CL_OBJ_TO_PTR(vec))->data[i] = s;
+        ((CL_Vector *)CL_OBJ_TO_PTR(vec))->data[N + i] = s;
+    }
+
+    cl_fasl_writer_init(&w, buf, sizeof(buf));
+    cl_fasl_serialize_obj(&w, vec);
+    ASSERT_EQ_INT(w.error, FASL_OK);
+    ASSERT(w.shared_count >= N);
+    ASSERT(w.shared_cap >= w.shared_count);
+    ASSERT(w.shared_cap < 4 * N);
+
+    cl_fasl_reader_init(&r, buf, w.pos);
+    /* registered while it allocates: a moving GC must forward shared_objs.
+     * Nothing allocates afterwards, so unregister before any ASSERT can
+     * leave the stack-local reader in the registry. */
+    cl_fasl_reader_register(&r);
+    result = cl_fasl_deserialize_obj(&r);
+    cl_fasl_reader_unregister(&r);
+    ASSERT_EQ_INT(r.error, FASL_OK);
+    ASSERT(r.shared_cap >= r.shared_count);
+    ASSERT(r.shared_cap < 4 * N);
+    for (i = 0; i < N; i++) {
+        CL_Obj s = ((CL_Vector *)CL_OBJ_TO_PTR(result))->data[i];
+        snprintf(name, sizeof(name), "s%d", i);
+        ASSERT(CL_STRING_P(s));
+        ASSERT_STR_EQ(((CL_String *)CL_OBJ_TO_PTR(s))->data, name);
+        ASSERT(s == ((CL_Vector *)CL_OBJ_TO_PTR(result))->data[N + i]);
+    }
+    cl_fasl_writer_release(&w);
+    ASSERT_EQ_INT((int)w.shared_cap, 0);
+    platform_free(r.shared_objs);
+
+    /* one shared object: the first allocation is enough */
+    cl_fasl_writer_init(&w, buf, sizeof(buf));
+    cl_fasl_serialize_obj(&w, ((CL_Vector *)CL_OBJ_TO_PTR(vec))->data[0]);
+    ASSERT_EQ_INT(w.error, FASL_OK);
+    ASSERT_EQ_INT((int)w.shared_cap, FASL_SHARED_INIT_CAP);
+    cl_fasl_writer_release(&w);
+    CL_GC_UNPROTECT(1);
+}
+
+/* An id the writer never hands out is a corrupt file, reported as such: it
+ * used to be skipped, and every reference to the object then read as NIL. */
+TEST(deserialize_shared_id_out_of_range)
+{
+    static const uint8_t bad[] = { FASL_TAG_OBJ_DEF, 0xFF, 0xFF, FASL_TAG_T };
+    static const uint8_t last[] = { FASL_TAG_OBJ_DEF, 0xFF, 0xFE, FASL_TAG_T };
+    CL_FaslReader r;
+
+    cl_fasl_reader_init(&r, bad, sizeof(bad));
+    cl_fasl_deserialize_obj(&r);
+    ASSERT_EQ_INT(r.error, FASL_ERR_BAD_TAG);
+    ASSERT(r.shared_objs == NULL);
+
+    cl_fasl_reader_init(&r, last, sizeof(last));   /* the highest legal id */
+    ASSERT(cl_fasl_deserialize_obj(&r) == CL_T);
+    ASSERT_EQ_INT(r.error, FASL_OK);
+    ASSERT_EQ_INT((int)r.shared_cap, FASL_MAX_SHARED);
+    ASSERT(r.shared_objs[FASL_MAX_SHARED - 1] == CL_T);
+    platform_free(r.shared_objs);
+}
+
 /* Shared-object ids restart with every unit while one reader (and its table)
  * reads the whole file: an id defined again must resolve to the NEW unit's
  * object, not to what the previous unit left in the slot. */
@@ -2893,6 +2974,8 @@ int main(void)
     RUN(serialize_lock_recursive_preserves_flag);
     RUN(serialize_string_and_vector_sharing_preserved);
     RUN(serialize_shared_ids_restart_per_unit);
+    RUN(serialize_shared_table_grows);
+    RUN(deserialize_shared_id_out_of_range);
     RUN(serialize_lock_sharing_preserved);
     RUN(serialize_cons_head_sharing_preserved);
     RUN(serialize_many_shared_cons_cells);

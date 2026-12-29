@@ -305,6 +305,50 @@ TEST(concurrent_macro_lookup)
 }
 
 /* ================================================================
+ * Test: the macro table's hash index
+ *
+ * Definitions and lookups alternate, as in a file of DEFMACROs, across
+ * several index sizes; the newest definition of a name wins; a collection
+ * that moves names and entries does not lose any.
+ * ================================================================ */
+
+TEST(macro_index_tracks_definitions)
+{
+    enum { N = 300 };
+    CL_Obj names = cl_make_vector(N);
+    char name[24];
+    int i;
+
+    CL_GC_PROTECT(names);
+    ASSERT(!cl_macro_p(CL_NIL));
+    ASSERT(!cl_macro_p(CL_MAKE_FIXNUM(7)));
+    for (i = 0; i < N; i++) {
+        CL_Obj sym;
+        int len = snprintf(name, sizeof(name), "MACRO-INDEX-%d", i);
+        sym = cl_intern(name, (uint32_t)len);
+        ((CL_Vector *)CL_OBJ_TO_PTR(names))->data[i] = sym;
+        ASSERT(!cl_macro_p(sym));
+        ASSERT(CL_NULL_P(cl_get_macro(sym)));
+        cl_register_macro(sym, CL_MAKE_FIXNUM(i));
+        sym = ((CL_Vector *)CL_OBJ_TO_PTR(names))->data[i];
+        ASSERT(cl_macro_p(sym));
+        ASSERT(cl_get_macro(sym) == CL_MAKE_FIXNUM(i));
+    }
+    /* redefine every third one */
+    for (i = 0; i < N; i += 3)
+        cl_register_macro(((CL_Vector *)CL_OBJ_TO_PTR(names))->data[i],
+                          CL_MAKE_FIXNUM(1000 + i));
+    for (i = 0; i < N; i++)
+        ASSERT(cl_get_macro(((CL_Vector *)CL_OBJ_TO_PTR(names))->data[i]) ==
+               CL_MAKE_FIXNUM(i % 3 ? i : 1000 + i));
+    cl_gc_compact();
+    for (i = 0; i < N; i++)
+        ASSERT(cl_get_macro(((CL_Vector *)CL_OBJ_TO_PTR(names))->data[i]) ==
+               CL_MAKE_FIXNUM(i % 3 ? i : 1000 + i));
+    CL_GC_UNPROTECT(1);
+}
+
+/* ================================================================
  * Test: concurrent find-package
  *
  * Multiple threads call cl_find_package simultaneously.
@@ -518,6 +562,7 @@ int main(void)
     RUN(concurrent_intern_different_symbols);
     RUN(concurrent_gensym_unique);
     RUN(concurrent_macro_lookup);
+    RUN(macro_index_tracks_definitions);
     RUN(concurrent_find_package);
     RUN(concurrent_intern_gc_stress);
     RUN(concurrent_struct_type_check);

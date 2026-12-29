@@ -8861,6 +8861,26 @@ y" 1))
 (load "T:fasl-test3.fasl")
 (check "FASL with macros" 21 (fasl-apply-triple 7))
 
+; More shared literals than the FASL tables' first allocation holds, and a file
+; that alternates macro definitions with their uses, one of them redefined.
+(with-open-file (s "T:fasl-grow.lisp" :direction :output :if-exists :supersede)
+  (format s "(defvar *fasl-grow* '(")
+  (dotimes (i 150) (format s "#~D=\"t~D\" #~D# " (1+ i) i (1+ i)))
+  (format s "))~%")
+  (dotimes (i 40)
+    (format s "(defmacro fasl-gm~D () ~D)~%(defun fasl-gf~D () (fasl-gm~D))~%" i i i i))
+  (format s "(defmacro fasl-gm7 () 700)~%(defun fasl-gf7b () (fasl-gm7))~%"))
+(compile-file "T:fasl-grow.lisp" :output-file "T:fasl-grow.fasl")
+(load "T:fasl-grow.fasl")
+(check "FASL shared table grows" '(300 t)
+  (list (length *fasl-grow*)
+        (loop for (a b) on *fasl-grow* by #'cddr for i from 0
+              always (and (eq a b) (string= a (format nil "t~D" i))))))
+(check "macros defined and used alternately" '(t 7 700)
+  (list (loop for i below 40
+              always (= i (funcall (intern (format nil "FASL-GF~D" i)))))
+        (funcall 'fasl-gf7) (funcall 'fasl-gf7b)))
+
 ; Regression: compile-file must not run (make-package) twice.
 ; compile-file + load in the same session must not signal "Package already exists".
 (with-open-file (s "T:fasl-pkgonce.lisp" :direction :output :if-exists :supersede)

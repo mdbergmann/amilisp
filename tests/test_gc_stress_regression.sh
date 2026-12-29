@@ -6603,6 +6603,32 @@ check_contains "local-zone decode/encode round trip under GC stress" "LOCALZONE:
 check_absent   "no corruption in local-zone time functions under stress" \
     "Unbound variable\|Undefined\|type 0\|corrupted\|not of type" "$out"
 
+# --- Growing FASL tables and the macro index under GC stress ------------------
+# 150 shared literals take the reader's (and, at COMPILE-FILE, the writer's)
+# shared-object table through two doublings with a compaction at every
+# allocation in between; the macro index sees its names move between every
+# definition and the next lookup.
+cat > "$WORK/fasltab.lisp" <<EOF
+(with-open-file (s "$WORK/fasltab-src.lisp" :direction :output)
+  (format s "(defvar *ft* '(")
+  (dotimes (i 150) (format s "#~D=\"t~D\" #~D# " (1+ i) i (1+ i)))
+  (format s "))~%")
+  (dotimes (i 40) (format s "(defmacro ft-m~D () ~D)~%(defun ft-f~D () (ft-m~D))~%" i i i i)))
+(compile-file "$WORK/fasltab-src.lisp" :output-file "$WORK/fasltab.fasl")
+(load "$WORK/fasltab.fasl")
+(format t "FASLTAB:~A:~A:~A~%"
+        (length *ft*)
+        (loop for (a b) on *ft* by #'cddr for i from 0
+              always (and (eq a b) (string= a (format nil "t~D" i))))
+        (loop for i below 40
+              always (and (macro-function (intern (format nil "FT-M~D" i)))
+                          (= i (funcall (intern (format nil "FT-F~D" i)))))))
+EOF
+out=$(run_stress "$WORK/fasltab.lisp")
+check_contains "grown FASL tables and macro index under GC stress" "FASLTAB:300:T:T" "$out"
+check_absent   "no corruption in FASL tables under stress" \
+    "Unbound variable\|Undefined\|type 0\|corrupted\|not of type" "$out"
+
 echo ""
 echo "$passed passed, $failed failed, $total total"
 [ "$failed" -eq 0 ]

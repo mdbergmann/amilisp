@@ -124,6 +124,7 @@ static int alist_index_rebuild(CL_AlistIndex *ix)
 
     /* Head-first insert, first key wins — matches the linear walk's
      * first-match semantics when a key has been re-registered. */
+    count = 0;
     for (list = *ix->table_p; !CL_NULL_P(list); ) {
         CL_Cons *c = (CL_Cons *)CL_OBJ_TO_PTR(list);
         CL_Obj entry = c->car;
@@ -134,6 +135,7 @@ static int alist_index_rebuild(CL_AlistIndex *ix)
         if (CL_NULL_P(slots[slot].name)) {
             slots[slot].name = name;
             slots[slot].entry = entry;
+            count++;
         }
         list = c->cdr;
     }
@@ -141,6 +143,7 @@ static int alist_index_rebuild(CL_AlistIndex *ix)
     if (ix->slots) platform_free(ix->slots);
     ix->slots = slots;
     ix->cap = cap;
+    ix->used = count;
     ix->dirty = 0;
     return 1;
 
@@ -148,8 +151,41 @@ disable:
     if (ix->slots) platform_free(ix->slots);
     ix->slots = NULL;
     ix->cap = 0;
+    ix->used = 0;
     ix->disabled = 1;
     return 0;
+}
+
+/* Enter the just-prepended ENTRY into IX.  Caller holds the tables wrlock.
+ * The newest registration wins, as in the alist, so a key that is already
+ * present gets its entry replaced.  Whatever cannot be entered (no table
+ * yet, no room, an entry the rebuild would reject) dirties the index and
+ * is left to the rebuild.  Raw access only, as in alist_index_rebuild. */
+static void alist_index_insert(CL_AlistIndex *ix, CL_Obj entry)
+{
+    CL_Obj name;
+    uint32_t mask, slot;
+
+    if (!ix->slots || ix->dirty || ix->disabled || !CL_CONS_P(entry))
+        goto stale;
+    name = ((CL_Cons *)CL_OBJ_TO_PTR(entry))->car;
+    if (CL_NULL_P(name) || !CL_SYMBOL_P(name))
+        goto stale;
+    mask = ix->cap - 1;
+    slot = alist_index_hash(name) & mask;
+    while (!CL_NULL_P(ix->slots[slot].name) && ix->slots[slot].name != name)
+        slot = (slot + 1) & mask;
+    if (CL_NULL_P(ix->slots[slot].name)) {
+        if (ix->used >= ix->cap / 2)
+            goto stale;
+        ix->used++;
+        ix->slots[slot].name = name;
+    }
+    ix->slots[slot].entry = entry;
+    return;
+
+stale:
+    ix->dirty = 1;
 }
 
 /* Probe a CLEAN index for KEY.  Caller holds the tables lock.
@@ -208,13 +244,14 @@ void cl_alist_index_prepend(CL_AlistIndex *ix, CL_Obj value)
 {
     /* Cons OUTSIDE the write lock (arena allocation under the wrlock is
      * an STW-vs-rwlock deadlock — see cl_table_prepend_locked, whose
-     * shape this mirrors); prepend + dirty-mark are ONE critical section
-     * so a probe of a clean index is always consistent with the alist. */
+     * shape this mirrors); prepend + index update are ONE critical section
+     * so a probe of a clean index is always consistent with the alist.
+     * The value is read back from the cell: the cons may have moved it. */
     CL_Obj cell = cl_cons(value, CL_NIL);
     cl_tables_wrlock();
     ((CL_Cons *)CL_OBJ_TO_PTR(cell))->cdr = *ix->table_p;
     *ix->table_p = cell;
-    ix->dirty = 1;
+    alist_index_insert(ix, ((CL_Cons *)CL_OBJ_TO_PTR(cell))->car);
     cl_tables_rwunlock();
 }
 
@@ -228,6 +265,7 @@ void cl_alist_index_reset(CL_AlistIndex *ix)
     if (ix->slots) platform_free(ix->slots);
     ix->slots = NULL;
     ix->cap = 0;
+    ix->used = 0;
     ix->dirty = 0;
     ix->disabled = 0;
 }
@@ -5874,50 +5912,28 @@ CL_Obj cl_macroexpand_1_env(CL_Obj form, CL_Obj lex_env)
 }
 
 
-/* --- Macro table --- */
+/* --- Macro table ---
+ *
+ * Hash-indexed (CL_AlistIndex, compiler.h): the compiler asks "is this
+ * head a macro?" for every form it sees, several times over, and most
+ * heads are not — a linear walk ran to the end of the table each time and
+ * was the largest single cost of COMPILE-FILE. */
+static CL_AlistIndex macro_index = { &macro_table, NULL, 0, 0, 0, 0 };
 
 void cl_register_macro(CL_Obj name, CL_Obj expander)
 {
-    /* Both conses run OUTSIDE the write lock (see cl_table_prepend_locked
-     * — allocating under cl_tables_wrlock can deadlock STW-vs-rwlock). */
-    cl_table_prepend_locked(&macro_table, cl_cons(name, expander));
+    cl_alist_index_prepend(&macro_index, cl_cons(name, expander));
 }
 
-/* Snapshot-and-release iteration:
- *   macro_table is only ever PREPENDED-to (cl_register_macro builds a
- *   new head whose cdr is the prior head).  Old cells stay reachable
- *   from the new head's cdr chain, so once we capture the head pointer
- *   under the lock we can release the lock and walk the snapshot
- *   without races.  Holding the rdlock across cl_car (which can
- *   cl_error → longjmp on a corrupt cell) was leaking readers and
- *   blocking later writers — see the cl_tables_rwlock deadlock fix. */
 int cl_macro_p(CL_Obj name)
 {
-    CL_Obj list;
-    cl_tables_rdlock();
-    list = macro_table;
-    cl_tables_rwunlock();
-    while (!CL_NULL_P(list)) {
-        if (cl_car(cl_car(list)) == name)
-            return 1;
-        list = cl_cdr(list);
-    }
-    return 0;
+    return !CL_NULL_P(cl_alist_index_find(&macro_index, name));
 }
 
 CL_Obj cl_get_macro(CL_Obj name)
 {
-    CL_Obj list;
-    cl_tables_rdlock();
-    list = macro_table;
-    cl_tables_rwunlock();
-    while (!CL_NULL_P(list)) {
-        CL_Obj pair = cl_car(list);
-        if (cl_car(pair) == name)
-            return cl_cdr(pair);
-        list = cl_cdr(list);
-    }
-    return CL_NIL;
+    CL_Obj pair = cl_alist_index_find(&macro_index, name);
+    return CL_NULL_P(pair) ? CL_NIL : cl_cdr(pair);
 }
 
 /* --- Compiler-macro table --- */
@@ -5929,14 +5945,14 @@ CL_Obj cl_get_macro(CL_Obj name)
  * Otherwise the returned form replaces the call (re-compiled in place).
  *
  * Storage mirrors macro_table — prepend-only alist, GC-marked from
- * mem.c — but hash-indexed (CL_AlistIndex, compiler.h): compile_call
+ * mem.c, hash-indexed (CL_AlistIndex, compiler.h): compile_call
  * probes this table for EVERY call form it compiles, so with a few
  * hundred registered expanders (defstruct accessors, the generated OS
  * bindings used to add ~550) a linear walk taxed the compilation of
  * every unrelated call site.  defstruct uses these to inline accessor
  * wrappers like (line-sx l) → (amilisp::%struct-ref l 0) which then
  * trips the OP_STRUCT_REF compiler hook. */
-static CL_AlistIndex cmacro_index = { &compiler_macro_table, NULL, 0, 0, 0 };
+static CL_AlistIndex cmacro_index = { &compiler_macro_table, NULL, 0, 0, 0, 0 };
 
 void cl_register_compiler_macro(CL_Obj name, CL_Obj expander)
 {
@@ -5957,7 +5973,7 @@ CL_Obj cl_get_compiler_macro(CL_Obj name)
  * binding modules) — so it is hash-indexed too.  Registered at compile
  * time by compile_defsetf and at load time by OP_DEFSETF; read by
  * compile_setf and %GET-DEFSETF-SETTER. */
-static CL_AlistIndex setf_index = { &setf_table, NULL, 0, 0, 0 };
+static CL_AlistIndex setf_index = { &setf_table, NULL, 0, 0, 0, 0 };
 
 void cl_register_setf_updater(CL_Obj accessor, CL_Obj updater)
 {
@@ -6001,14 +6017,15 @@ int cl_compiler_notinline_p(CL_Compiler *c, CL_Obj func)
 /* Hash-indexed: TYPEP consults cl_get_type_expander for every symbol
  * type spec that isn't a struct/condition type, so a linear walk made
  * TYPEP O(deftypes) (see CL_AlistIndex in compiler.h). */
-static CL_AlistIndex type_index = { &type_table, NULL, 0, 0, 0 };
+static CL_AlistIndex type_index = { &type_table, NULL, 0, 0, 0, 0 };
 
-/* Compaction moved the indexes' key symbols and entry conses — mark all
- * three compiler-table indexes stale (called from the compaction update
- * phase, world stopped). */
+/* The indexes' key symbols and entry conses moved or were replaced — mark
+ * all four compiler-table indexes stale (called from the compaction update
+ * phase, world stopped, and from image restore). */
 void cl_compiler_indexes_gc_invalidate(void)
 {
     cl_alist_index_invalidate(&type_index);
+    cl_alist_index_invalidate(&macro_index);
     cl_alist_index_invalidate(&cmacro_index);
     cl_alist_index_invalidate(&setf_index);
 }
@@ -6237,10 +6254,11 @@ void cl_compiler_shutdown(void)
         }
     }
 
-    /* Hash indexes over the deftype / compiler-macro / defsetf alists.  Each
-     * is a platform_alloc'd table sized to twice the entry count, rebuilt
-     * (not grown) whenever its alist changes, so only an explicit reset ever
-     * returns one.  A few hundred deftypes already make these tens of KB. */
+    /* Hash indexes over the deftype / macro / compiler-macro / defsetf
+     * alists.  Each is a platform_alloc'd table sized to twice the entry
+     * count, so only an explicit reset ever returns one.  A few hundred
+     * deftypes already make these tens of KB. */
+    cl_alist_index_reset(&macro_index);
     cl_alist_index_reset(&type_index);
     cl_alist_index_reset(&setf_index);
     cl_alist_index_reset(&cmacro_index);
@@ -6738,6 +6756,7 @@ void cl_compiler_init(void)
     setf_table = CL_NIL;
     type_table = CL_NIL;
     capture_documentation_init();
+    cl_alist_index_reset(&macro_index);
     cl_alist_index_reset(&type_index);
     cl_alist_index_reset(&setf_index);
     cl_alist_index_reset(&cmacro_index);

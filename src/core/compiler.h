@@ -54,8 +54,9 @@ CL_Obj cl_get_compiler_macro(CL_Obj name);
 void cl_register_setf_updater(CL_Obj accessor, CL_Obj updater);
 CL_Obj cl_get_setf_updater(CL_Obj accessor);
 
-/* Compaction moved the keys/entries of the deftype, compiler-macro and
- * defsetf table indexes — mark all three stale (mem.c, world stopped). */
+/* The keys/entries of the deftype, macro, compiler-macro and defsetf table
+ * indexes moved (compaction, world stopped) or the tables were replaced
+ * wholesale (image restore) — mark all four stale. */
 void cl_compiler_indexes_gc_invalidate(void);
 
 void cl_compiler_init(void);
@@ -244,7 +245,12 @@ void cl_tables_dump_rdlock_holders(const char *header);
  * cl_alist_index_prepend dirty-marks in the same wrlock critical section
  * as the prepend; OOM or a malformed cell disables the index permanently
  * and lookups fall back to the linear snapshot walk — slower, never
- * wrong. */
+ * wrong.
+ *
+ * A registration goes straight into a clean index that has room, so code
+ * that alternates definitions and lookups (a file of DEFMACROs) does not
+ * rebuild the whole table once per definition; a full index is dirtied
+ * and the next lookup rebuilds it at twice the entry count. */
 typedef struct {
     CL_Obj name;    /* key symbol; CL_NIL (== 0) = empty slot */
     CL_Obj entry;   /* the full alist entry whose CAR is `name` */
@@ -256,14 +262,15 @@ typedef struct {
     uint32_t cap;             /* power of two; 0 = unallocated */
     int dirty;                /* alist changed or compaction moved objects */
     int disabled;             /* OOM / malformed cell — permanent fallback */
+    uint32_t used;            /* occupied slots, kept <= cap/2 */
 } CL_AlistIndex;
 
 /* Find the first entry whose CAR is KEY, or NIL.  First-match semantics
  * identical to the linear walk (head-most entry wins on re-registration). */
 CL_Obj cl_alist_index_find(CL_AlistIndex *ix, CL_Obj key);
-/* Prepend VALUE onto *ix->table_p and dirty-mark the index in one wrlock
- * critical section (allocation-free under the lock, like
- * cl_table_prepend_locked). */
+/* Prepend VALUE onto *ix->table_p and enter it into the index (or mark the
+ * index dirty) in one wrlock critical section (allocation-free under the
+ * lock, like cl_table_prepend_locked). */
 void cl_alist_index_prepend(CL_AlistIndex *ix, CL_Obj value);
 /* Mark the index stale (compaction moved keys/entries; world stopped). */
 void cl_alist_index_invalidate(CL_AlistIndex *ix);

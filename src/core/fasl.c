@@ -36,6 +36,7 @@ void cl_fasl_writer_init(CL_FaslWriter *w, uint8_t *buf, uint32_t capacity)
     w->shared_count = 0;
     w->pad_ = 0;
     w->shared_objs = NULL;       /* lazily allocated on first use */
+    w->shared_cap = 0;
     w->shared_hash = NULL;       /* lazily allocated alongside shared_objs */
     w->shared_hash_cap = 0;
     w->nonportable_detail[0] = '\0';
@@ -53,6 +54,7 @@ void cl_fasl_writer_release(CL_FaslWriter *w)
         w->shared_hash = NULL;
     }
     w->shared_hash_cap = 0;
+    w->shared_cap = 0;
     w->shared_count = 0;
 }
 
@@ -722,6 +724,26 @@ static int fasl_shared_hash_resize(CL_FaslWriter *w, uint32_t new_cap)
     return 1;
 }
 
+/* Grow a shared-object table to hold more than NEED entries: double from
+ * FASL_SHARED_INIT_CAP, at most FASL_MAX_SHARED (NEED must be below it).
+ * Returns the new table with the old entries copied, or NULL when out of
+ * memory; the caller publishes it and frees the old one.  Allocates off-heap
+ * only and reaches no safepoint, so the copied offsets cannot go stale. */
+static CL_Obj *fasl_shared_grow(const CL_Obj *old, uint32_t *cap, uint32_t need)
+{
+    uint32_t ncap = *cap ? *cap : FASL_SHARED_INIT_CAP;
+    CL_Obj *t;
+
+    while (ncap <= need) ncap *= 2;
+    if (ncap > FASL_MAX_SHARED) ncap = FASL_MAX_SHARED;
+    t = (CL_Obj *)platform_alloc(ncap * sizeof(CL_Obj));
+    if (!t) return NULL;
+    if (old) memcpy(t, old, *cap * sizeof(CL_Obj));
+    memset(t + *cap, 0, (ncap - *cap) * sizeof(CL_Obj));   /* CL_NIL == 0 */
+    *cap = ncap;
+    return t;
+}
+
 /* Find or insert obj in the dedup table.
  *
  * Returns:
@@ -735,11 +757,6 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
     uint32_t mask, slot;
     uint16_t entry;
 
-    if (!w->shared_objs) {
-        w->shared_objs = (CL_Obj *)platform_alloc(
-            FASL_MAX_SHARED * sizeof(CL_Obj));
-        if (!w->shared_objs) return -1;
-    }
     if (!w->shared_hash) {
         w->shared_hash_cap = FASL_SHARED_HASH_INIT_CAP;
         w->shared_hash = (uint16_t *)platform_alloc(
@@ -779,6 +796,13 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
         /* Table is full — the wire format limits ids to u16.  Skip dedup
          * for this object; it will be emitted inline. */
         return -1;
+    }
+    if (w->shared_count >= w->shared_cap) {
+        CL_Obj *t = fasl_shared_grow(w->shared_objs, &w->shared_cap,
+                                     w->shared_count);
+        if (!t) return -1;
+        if (w->shared_objs) platform_free(w->shared_objs);
+        w->shared_objs = t;
     }
     w->shared_objs[w->shared_count] = obj;
     w->shared_hash[slot] = (uint16_t)(w->shared_count + 1);
@@ -1972,6 +1996,7 @@ void cl_fasl_reader_init(CL_FaslReader *r, const uint8_t *data, uint32_t size)
     r->gensym_count = 0;
     r->shared_count = 0;
     r->shared_objs = NULL;  /* lazily allocated when OBJ_DEF tag is encountered */
+    r->shared_cap = 0;
     r->pending_obj_def_id = 0xFFFFFFFFu;  /* none pending */
     /* Zero the gensym table: the reader is a stack local, and a corrupted
      * FASL whose first GENSYM_DEF carries a large id would set
@@ -2250,7 +2275,7 @@ void cl_fasl_reader_unregister(CL_FaslReader *r) { fasl_reg_remove(&fasl_reader_
 int  cl_fasl_reader_save_count(void)             { return fasl_reg_save_count(&fasl_reader_reg); }
 void cl_fasl_reader_restore_count(int n)         { fasl_reg_restore_count(&fasl_reader_reg, n); }
 
-/* The reader just allocated its shared_objs table: keep a copy of the pointer
+/* The reader just (re)allocated its shared_objs table: keep a copy of the pointer
  * in its registry slot, so an unwind that abandons the reader can still hand
  * the table back (AmigaOS has no exit reclaim).  An unregistered reader (the
  * unit tests) has no slot and keeps freeing the table itself. */
@@ -2267,6 +2292,28 @@ static void fasl_reader_note_shared(CL_FaslReader *r)
         }
     }
     if (mt) platform_mutex_unlock(fasl_registry_mutex);
+}
+
+/* Make room for shared-object ID.  Sets r->error and returns 0 when that is
+ * impossible: without a slot, every OBJ_REF to this object would read NIL. */
+static int fasl_reader_reserve_shared(CL_FaslReader *r, uint16_t id)
+{
+    CL_Obj *old = r->shared_objs, *t;
+
+    if (id < r->shared_cap) return 1;
+    if (id >= FASL_MAX_SHARED) {        /* the writer never hands this out */
+        r->error = FASL_ERR_BAD_TAG;
+        return 0;
+    }
+    t = fasl_shared_grow(old, &r->shared_cap, id);
+    if (!t) {
+        r->error = FASL_ERR_NOMEM;
+        return 0;
+    }
+    r->shared_objs = t;
+    fasl_reader_note_shared(r);         /* before the old table goes away */
+    if (old) platform_free(old);
+    return 1;
 }
 
 /* NLX-landing unwind of an active-{reader,writer} registry — the counterpart
@@ -2449,7 +2496,7 @@ static void cl_fasl_set_pending_obj_def(CL_FaslReader *r, uint16_t id)
 static void cl_fasl_consume_pending_obj_def(CL_FaslReader *r, CL_Obj shell)
 {
     if (r->pending_obj_def_id == CL_FASL_NO_PENDING) return;
-    if (r->shared_objs && r->pending_obj_def_id < FASL_MAX_SHARED) {
+    if (r->pending_obj_def_id < r->shared_cap) {
         uint16_t id = (uint16_t)r->pending_obj_def_id;
         r->shared_objs[id] = shell;
         if (id >= r->shared_count) r->shared_count = id + 1;
@@ -2640,14 +2687,7 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
         uint16_t id = cl_fasl_read_u16(r);
         CL_Obj result;
         if (r->error) return CL_NIL;
-        /* Lazily allocate shared table */
-        if (!r->shared_objs) {
-            r->shared_objs = (CL_Obj *)platform_alloc(FASL_MAX_SHARED * sizeof(CL_Obj));
-            if (r->shared_objs) {
-                memset(r->shared_objs, 0, FASL_MAX_SHARED * sizeof(CL_Obj));
-                fasl_reader_note_shared(r);
-            }
-        }
+        if (!fasl_reader_reserve_shared(r, id)) return CL_NIL;
         /* Stash the id so allocate-then-fill body deserializers (struct,
          * closure, bytecode) can register their freshly-allocated shell
          * at this id BEFORE recursing into children.  This is required
@@ -2668,8 +2708,7 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
         /* Ids restart with every unit of the file while the table lives as
          * long as the reader: clear the previous unit's entry, so "still
          * NIL" below means "this body registered nothing". */
-        if (r->shared_objs && id < FASL_MAX_SHARED)
-            r->shared_objs[id] = CL_NIL;
+        r->shared_objs[id] = CL_NIL;
         cl_fasl_set_pending_obj_def(r, id);
         result = cl_fasl_deserialize_obj(r);
         /* Body didn't register a shell at this id — register the result now.
@@ -2678,8 +2717,7 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
          * pending id on its way through, and the lock then came back
          * unregistered — its OBJ_REFs resolved to NIL.  An unregistered
          * entry is NIL (the table is zeroed); no OBJ_DEF'd object is. */
-        if (r->shared_objs && id < FASL_MAX_SHARED &&
-            CL_NULL_P(r->shared_objs[id])) {
+        if (CL_NULL_P(r->shared_objs[id])) {
             r->shared_objs[id] = result;
             if (id >= r->shared_count) r->shared_count = id + 1;
         }
@@ -3552,6 +3590,7 @@ static const char *fasl_err_name(int err)
     case FASL_ERR_BAD_TAG:     return "BAD_TAG";
     case FASL_ERR_TOO_DEEP:    return "TOO_DEEP";
     case FASL_ERR_BAD_LENGTH:  return "BAD_LENGTH";
+    case FASL_ERR_NOMEM:       return "OUT_OF_MEMORY";
     default:                   return "UNKNOWN";
     }
 }
@@ -3575,7 +3614,7 @@ CL_Obj cl_fasl_load_prechecked(const uint8_t *data, uint32_t size)
 static void fasl_load_abandon(CL_FaslReader *r)
 {
     cl_fasl_reader_unregister(r);
-    if (r->shared_objs) { platform_free(r->shared_objs); r->shared_objs = NULL; r->shared_count = 0; }
+    if (r->shared_objs) { platform_free(r->shared_objs); r->shared_objs = NULL; r->shared_cap = 0; r->shared_count = 0; }
 }
 
 static CL_Obj fasl_load(const uint8_t *data, uint32_t size, int check_deps)

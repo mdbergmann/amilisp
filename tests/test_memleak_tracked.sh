@@ -269,6 +269,22 @@ cat > "$WORK/abandon.lisp" <<LISPEOF
 LISPEOF
 run_case "no_leak_after_abandoned_fasl_load" "$WORK/abandon.lisp"
 
+# --- the same with a table that has grown ----------------------------------
+# More shared literals than the first allocation holds: the registry must hand
+# back the current table, not the one it was copied from.
+cat > "$WORK/growabandon.lisp" <<LISPEOF
+(with-open-file (s "$WORK/growboom.lisp" :direction :output)
+  (format s "(defvar *grow-shared* '(")
+  (dotimes (i 300) (format s "#~D=\"g~D\" #~D# " (1+ i) i (1+ i)))
+  (format s "))~%(unless (= 600 (length *grow-shared*)) (print :SCENARIO-FAILED))~%(error \"boom\")~%"))
+(compile-file "$WORK/growboom.lisp" :output-file "$WORK/growboom.fasl")
+(handler-case (progn (load "$WORK/growboom.fasl") (print :SCENARIO-FAILED)) (error () :caught))
+(unless (eq (nth 598 *grow-shared*) (nth 599 *grow-shared*)) (print :SCENARIO-FAILED))
+(gc)
+(quit)
+LISPEOF
+run_case "no_leak_after_abandoned_load_with_grown_table" "$WORK/growabandon.lisp"
+
 # --- a source LOAD's auto-cache writer abandoned by a non-local exit -------
 # bi_load's auto-cache heap-allocates a CL_FaslWriter (fw) plus a fasl_buf
 # and unit_buf, and registers fw as a GC root for the whole source load — the

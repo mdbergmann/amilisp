@@ -1555,6 +1555,7 @@ int cl_image_restore_staged(void)
         memcpy(&v, roots_sec + (h->boot_roots + i) * 4u, 4);
         *image_named_root((int)i) = v;
     }
+    cl_compiler_indexes_gc_invalidate();   /* hash indexes over those tables */
 
     /* Readtable pool: syntax bytes, case modes and the CL_Obj macro/
      * dispatch arrays (arena offsets — valid as-is). */

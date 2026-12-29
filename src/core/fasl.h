@@ -120,6 +120,8 @@
                                     byte-string builds (the AmigaOS release
                                     binaries) cannot decode. */
 
+#define FASL_ERR_NOMEM      -9   /* Off-heap allocation failed while reading */
+
 /* --- Portable-FASL mode (host -> Amiga lib FASLs) ---
  *
  * AMILISP_FASL_PORTABLE=1 (environment, read once) makes the writer refuse any
@@ -150,6 +152,12 @@ const char *cl_fasl_portable_source_name(const char *path);
  * unit balloons exponentially. */
 #define FASL_MAX_SHARED 65535
 
+/* First allocation of the shared-object tables; they double from here.  The
+ * writer starts a fresh table for every top-level form and platform_alloc
+ * clears what it hands out, so a table sized for the maximum cost 256 KB of
+ * clearing per form. */
+#define FASL_SHARED_INIT_CAP 64
+
 /* --- Serialization buffer --- */
 
 typedef struct {
@@ -166,7 +174,8 @@ typedef struct {
      * via open-addressing linear probing — keeps writer-side dedup O(1) per
      * lookup even when shared_count grows into the tens of thousands (cons
      * dedup makes that realistic).  Both tables lazily allocated. */
-    CL_Obj  *shared_objs;      /* heap-allocated, FASL_MAX_SHARED entries */
+    CL_Obj  *shared_objs;      /* heap-allocated, shared_cap entries */
+    uint32_t shared_cap;       /* 0 until allocated; grows to FASL_MAX_SHARED */
     uint16_t shared_count;
     uint16_t pad_;             /* explicit pad: keep 32-bit struct layout stable */
     uint16_t *shared_hash;     /* hash slots; size shared_hash_cap (power of two) */
@@ -190,7 +199,8 @@ typedef struct {
     CL_Obj   gensym_objs[FASL_MAX_GENSYMS];  /* deserialized symbol objects */
     uint16_t gensym_count;
     /* Shared object dedup table */
-    CL_Obj  *shared_objs;      /* heap-allocated, FASL_MAX_SHARED entries */
+    CL_Obj  *shared_objs;      /* heap-allocated, shared_cap entries */
+    uint32_t shared_cap;       /* 0 until allocated; grows to FASL_MAX_SHARED */
     uint16_t shared_count;
     /* OBJ_DEF id awaiting registration.  Set by FASL_TAG_OBJ_DEF before
      * recursing into the body; consumed by struct/closure/bytecode body
