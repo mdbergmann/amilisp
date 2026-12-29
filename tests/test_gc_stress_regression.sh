@@ -6629,6 +6629,29 @@ check_contains "grown FASL tables and macro index under GC stress" "FASLTAB:300:
 check_absent   "no corruption in FASL tables under stress" \
     "Unbound variable\|Undefined\|type 0\|corrupted\|not of type" "$out"
 
+# Re-exports live in a bucket vector of their own, allocated and consed into by
+# EXPORT; %PACKAGE-USE-CONFLICTS conses while it walks both kinds of export.
+cat > "$WORK/reexport.lisp" <<'EOF'
+(make-package "RXS-HOME" :use nil)
+(make-package "RXS-MID" :use nil)
+(make-package "RXS-USER" :use nil)
+(dotimes (i 40)
+  (let ((s (intern (format nil "S~D" i) "RXS-HOME")))
+    (import s "RXS-MID")
+    (export s "RXS-MID")
+    (intern (format nil "S~D" (* 2 i)) "RXS-USER")))
+(defvar *c* (amilisp::%package-use-conflicts "RXS-MID" "RXS-USER"))
+(dotimes (i 10) (shadowing-import (make-symbol (format nil "S~D" i)) "RXS-MID"))
+(format t "REEXPORT:~A:~A:~A:~A~%" (length *c*)
+        (every (lambda (s) (eq s (find-symbol (symbol-name s) "RXS-HOME"))) *c*)
+        (length (amilisp::%package-external-symbols "RXS-MID"))
+        (loop for i below 40
+              always (eq (nth-value 1 (find-symbol (format nil "S~D" i) "RXS-MID"))
+                         (if (< i 10) :internal :external))))
+EOF
+out=$(run_stress "$WORK/reexport.lisp")
+check_contains "re-exports and use conflicts under GC stress" "REEXPORT:20:T:30:T" "$out"
+
 echo ""
 echo "$passed passed, $failed failed, $total total"
 [ "$failed" -eq 0 ]

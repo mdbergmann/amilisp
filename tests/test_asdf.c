@@ -98,6 +98,47 @@ TEST(asdf_package_exists)
                   "\"ASDF/INTERFACE\"");
 }
 
+/* UIOP's ENSURE-PACKAGE takes the symbols of used packages in bulk on AmiLisp
+ * (lib/asdf.lisp): the result and every conflict must be the original's. */
+TEST(define_package_use)
+{
+    eval_print("(uiop:define-package :dp-a (:use) (:export #:x #:y))");
+    eval_print("(uiop:define-package :dp-b (:use) (:export #:x #:z))");
+    /* Re-exported, its own, an inherited name in :EXPORT, plain inherited */
+    eval_print("(uiop:define-package :dp-c (:use :dp-a :cl) (:reexport :dp-a) (:export #:own #:car))");
+    ASSERT_STR_EQ(eval_print(
+        "(mapcar (lambda (n) (multiple-value-bind (s st) (find-symbol n :dp-c)"
+        " (list (package-name (symbol-package s)) st))) '(\"X\" \"Y\" \"OWN\" \"CAR\" \"CDR\"))"),
+        "((\"DP-A\" :EXTERNAL) (\"DP-A\" :EXTERNAL) (\"DP-C\" :EXTERNAL)"
+        " (\"COMMON-LISP\" :EXTERNAL) (\"COMMON-LISP\" :INHERITED))");
+}
+
+TEST(define_package_use_conflicts)
+{
+#define DP_ERR(form) "(handler-case (progn (eval '" form ") :none)" \
+                     " (error (e) (substitute #\\' #\\\" (princ-to-string e))))"
+#define DP_HOME(n, p) "(package-name (symbol-package (find-symbol \"" n "\" " p ")))"
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-d (:use :dp-a :dp-b))")),
+                  "\"Can't inherit 'X' from 'DP-B', it is inherited from 'DP-A'\"");
+    /* The same between packages DP-E uses already */
+    eval_print("(progn (make-package :dp-e :use '(:dp-b)) (use-package :dp-a :dp-e))");
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-e (:use :dp-a :dp-b))")),
+                  "\"Can't inherit 'X' from 'DP-B', it is inherited from 'DP-A'\"");
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-f (:use :dp-a) (:import-from :dp-b #:x))")),
+                  "\"Can't inherit 'X' from 'DP-A', it is imported from 'DP-B'\"");
+    /* :SHADOW and :MIX resolve it */
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-g (:use :dp-a :dp-b) (:shadow #:x))")), ":NONE");
+    ASSERT_STR_EQ(eval_print(DP_HOME("X", ":dp-g")), "\"DP-G\"");
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-h (:mix :dp-b :dp-a))")), ":NONE");
+    ASSERT_STR_EQ(eval_print(DP_HOME("X", ":dp-h")), "\"DP-B\"");
+    /* A present symbol gives way to the used package's */
+    eval_print("(progn (make-package :dp-i :use nil) (intern \"Y\" :dp-i))");
+    ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-i (:use :dp-a))")), ":NONE");
+    ASSERT_STR_EQ(eval_print(DP_HOME("Y", ":dp-i")), "\"DP-A\"");
+#undef DP_ERR
+#undef DP_HOME
+}
+
 TEST(asdf_version)
 {
     ASSERT_STR_EQ(eval_print("(symbol-value (find-symbol \"*ASDF-VERSION*\" \"ASDF\"))"),
@@ -113,6 +154,8 @@ int main(void)
     RUN(load_asdf);
     RUN(asdf_package_exists);
     RUN(asdf_version);
+    RUN(define_package_use);
+    RUN(define_package_use_conflicts);
 
     teardown();
     REPORT();

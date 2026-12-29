@@ -828,6 +828,132 @@ TEST(eval_package_external_symbols)
     ASSERT_STR_EQ(eval_print("(length (%package-external-symbols (find-package \"PES-TEST\")))"), "1");
 }
 
+/* ---- symbols exported from a package that is not their home ---- */
+
+#define RX_STATUS(n, p) "(nth-value 1 (find-symbol \"" n "\" \"" p "\"))"
+
+TEST(eval_reexport)
+{
+    eval_print("(defpackage \"RX-HOME\" (:use) (:export \"X\" \"Y\"))");
+    eval_print("(defpackage \"RX-MID\" (:use \"RX-HOME\") (:export \"X\"))");
+    eval_print("(defpackage \"RX-USER\" (:use \"RX-MID\"))");
+    ASSERT_STR_EQ(eval_print("(list " RX_STATUS("X", "RX-MID") " " RX_STATUS("Y", "RX-MID")
+                             " " RX_STATUS("X", "RX-USER") " " RX_STATUS("Y", "RX-USER") ")"),
+                  "(:EXTERNAL :INHERITED :INHERITED NIL)");
+    ASSERT_STR_EQ(eval_print("(mapcar 'symbol-name (%package-external-symbols \"RX-MID\"))"),
+                  "(\"X\")");
+    /* Exporting twice records it once. */
+    eval_print("(export (find-symbol \"X\" \"RX-MID\") \"RX-MID\")");
+    ASSERT_STR_EQ(eval_print("(length (%package-external-symbols \"RX-MID\"))"), "1");
+    /* UNEXPORT here leaves the home's export alone, and the reverse. */
+    eval_print("(unexport (find-symbol \"X\" \"RX-MID\") \"RX-MID\")");
+    ASSERT_STR_EQ(eval_print("(list " RX_STATUS("X", "RX-MID") " " RX_STATUS("X", "RX-USER")
+                             " " RX_STATUS("X", "RX-HOME") ")"),
+                  "(:INTERNAL NIL :EXTERNAL)");
+    eval_print("(export (find-symbol \"X\" \"RX-MID\") \"RX-MID\")");
+    eval_print("(unexport (find-symbol \"X\" \"RX-HOME\") \"RX-HOME\")");
+    ASSERT_STR_EQ(eval_print("(list " RX_STATUS("X", "RX-MID") " " RX_STATUS("X", "RX-USER")
+                             " " RX_STATUS("X", "RX-HOME") ")"),
+                  "(:EXTERNAL :INHERITED :INTERNAL)");
+}
+
+/* EXPORT must release every GC root it takes, on each of its paths: a root
+ * left behind points into a dead C frame, and the next compaction writes
+ * through it (seen as crashes under concurrent EXT:GC-COMPACT). */
+TEST(export_keeps_gc_roots_balanced)
+{
+    CL_Obj home = cl_make_package("RB-HOME");
+    CL_Obj mid = cl_make_package("RB-MID");
+    CL_Obj sym;
+    int roots;
+    CL_GC_PROTECT(home);
+    CL_GC_PROTECT(mid);
+    cl_register_package(home);
+    cl_register_package(mid);
+    sym = cl_intern_in("RB", 2, home);
+    CL_GC_PROTECT(sym);
+    roots = gc_root_count;
+    cl_export_symbol(sym, home);      /* at home */
+    ASSERT_EQ_INT(gc_root_count, roots);
+    cl_export_symbol(sym, mid);       /* imported, first re-export */
+    ASSERT_EQ_INT(gc_root_count, roots);
+    cl_export_symbol(sym, mid);       /* already exported */
+    ASSERT_EQ_INT(gc_root_count, roots);
+    CL_GC_UNPROTECT(3);
+}
+
+/* More re-exports than buckets, half of them taken back. */
+TEST(eval_reexport_many)
+{
+    eval_print("(progn (make-package \"RM-HOME\" :use nil) (make-package \"RM-MID\" :use nil)"
+               " (dotimes (i 600) (let ((s (intern (format nil \"S~D\" i) \"RM-HOME\")))"
+               "  (import s \"RM-MID\") (export s \"RM-MID\"))))");
+    ASSERT_STR_EQ(eval_print("(length (%package-external-symbols \"RM-MID\"))"), "600");
+    ASSERT_STR_EQ(eval_print("(length (%package-external-symbols \"RM-HOME\"))"), "0");
+    eval_print("(dotimes (i 300) (unexport (find-symbol (format nil \"S~D\" (* 2 i)) \"RM-MID\") \"RM-MID\"))");
+    ASSERT_STR_EQ(eval_print(
+        "(loop for i below 600 always (eq (nth-value 1 (find-symbol (format nil \"S~D\" i) \"RM-MID\"))"
+        " (if (evenp i) :internal :external)))"), "T");
+    ASSERT_STR_EQ(eval_print("(length (%package-external-symbols \"RM-MID\"))"), "300");
+}
+
+/* CLHS UNINTERN: the symbol leaves the package altogether.  It used to stay
+ * on the export and shadowing lists, so a package whose symbol was replaced
+ * by SHADOWING-IMPORT had two external symbols of one name. */
+TEST(eval_unintern_drops_export_and_shadowing)
+{
+    eval_print("(defpackage \"UX\" (:use) (:shadow \"A\") (:export \"A\" \"B\"))");
+    ASSERT_STR_EQ(eval_print("(unintern (find-symbol \"A\" \"UX\") \"UX\")"), "T");
+    ASSERT_STR_EQ(eval_print("(list (mapcar 'symbol-name (%package-external-symbols \"UX\"))"
+                             " (package-shadowing-symbols \"UX\") " RX_STATUS("A", "UX") ")"),
+                  "((\"B\") NIL NIL)");
+    ASSERT_STR_EQ(eval_print("(unintern 'car \"UX\")"), "NIL");
+    /* Replaced: the new symbol is internal, the old one gone. */
+    eval_print("(shadowing-import (make-symbol \"B\") \"UX\")");
+    ASSERT_STR_EQ(eval_print("(list (%package-external-symbols \"UX\") " RX_STATUS("B", "UX")
+                             " (length (package-shadowing-symbols \"UX\")))"),
+                  "(NIL :INTERNAL 1)");
+}
+
+/* CLHS SHADOWING-IMPORT: the symbol is made present, also when it was
+ * accessible by inheritance before. */
+TEST(eval_shadowing_import_inherited)
+{
+    eval_print("(defpackage \"SI-A\" (:use) (:export \"Q\"))");
+    eval_print("(defpackage \"SI-B\" (:use \"SI-A\"))");
+    ASSERT_STR_EQ(eval_print(RX_STATUS("Q", "SI-B")), ":INHERITED");
+    eval_print("(shadowing-import (find-symbol \"Q\" \"SI-A\") \"SI-B\")");
+    ASSERT_STR_EQ(eval_print("(list " RX_STATUS("Q", "SI-B")
+                             " (eq (find-symbol \"Q\" \"SI-B\") (find-symbol \"Q\" \"SI-A\"))"
+                             " (length (package-shadowing-symbols \"SI-B\")))"),
+                  "(:INTERNAL T 1)");
+}
+
+TEST(eval_package_use_conflicts)
+{
+#define UC(rest) "(sort (mapcar 'symbol-name (%package-use-conflicts " rest ")) 'string<)"
+    eval_print("(defpackage \"UC-A\" (:use) (:export \"X\" \"Y\" \"Z\"))");
+    eval_print("(defpackage \"UC-B\" (:use) (:export \"X\" \"W\"))");
+    eval_print("(defpackage \"UC-RE\" (:use \"UC-A\") (:export \"X\" \"Y\"))");
+    eval_print("(defpackage \"UC-P\" (:use) (:intern \"Z\"))");
+    ASSERT_STR_EQ(eval_print(UC("\"UC-A\" \"UC-P\"")), "(\"Z\")");    /* a present symbol */
+    ASSERT_STR_EQ(eval_print(UC("\"UC-B\" \"UC-P\"")), "NIL");
+    eval_print("(use-package \"UC-B\" \"UC-P\")");
+    ASSERT_STR_EQ(eval_print(UC("\"UC-A\" \"UC-P\"")), "(\"X\" \"Z\")");  /* an inherited one */
+    ASSERT_STR_EQ(eval_print(UC("\"UC-RE\" \"UC-P\"")), "(\"X\")");     /* re-exports count */
+    ASSERT_STR_EQ(eval_print(UC("\"UC-B\" \"UC-P\"")), "NIL");          /* the same symbols */
+    /* USED is used already and hides the conflict: OTHERS brings it out. */
+    ASSERT_STR_EQ(eval_print(UC("\"UC-B\" \"UC-P\" (list (find-package \"UC-A\"))")), "(\"X\")");
+    /* A symbol without a home is always reported. */
+    eval_print("(let ((s (make-symbol \"HOMELESS\"))) (import s \"UC-B\") (export s \"UC-B\"))");
+    ASSERT_STR_EQ(eval_print(UC("\"UC-B\" \"UC-P\"")), "(\"HOMELESS\")");
+    ASSERT_STR_EQ(eval_print("(handler-case (%package-use-conflicts \"UC-B\" \"UC-P\" '(1))"
+                             " (type-error (e) (type-error-datum e)))"), "1");
+    ASSERT_STR_EQ(eval_print("(handler-case (%package-use-conflicts \"UC-B\" \"UC-P\" 2)"
+                             " (type-error (e) (type-error-datum e)))"), "2");
+#undef UC
+}
+
 /* ---- do-symbols / do-external-symbols ---- */
 
 TEST(eval_do_symbols)
@@ -1186,6 +1312,12 @@ int main(void)
     /* %package-symbols / %package-external-symbols */
     RUN(eval_package_symbols);
     RUN(eval_package_external_symbols);
+    RUN(eval_reexport);
+    RUN(export_keeps_gc_roots_balanced);
+    RUN(eval_reexport_many);
+    RUN(eval_unintern_drops_export_and_shadowing);
+    RUN(eval_shadowing_import_inherited);
+    RUN(eval_package_use_conflicts);
 
     /* do-symbols / do-external-symbols */
     RUN(eval_do_symbols);

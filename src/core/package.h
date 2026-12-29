@@ -64,6 +64,12 @@ CL_Obj cl_package_find_external(const char *name, uint32_t len, CL_Obj package);
 CL_Obj cl_find_symbol_with_status(const char *name, uint32_t len,
                                    CL_Obj package, int *status);
 
+/* The external symbols of USED that conflict with what is accessible in
+ * PACKAGE or external in one of the packages in the list OTHERS, or that
+ * have no home package: a fresh list, NIL when USED can be used without
+ * looking at any symbol.  Allocates. */
+CL_Obj cl_package_use_conflicts(CL_Obj used, CL_Obj package, CL_Obj others);
+
 /* Under cl_package_rwlock (any mode), for cl_intern_in's re-check and
  * bindtab.c: the complete non-allocating lookup.  Returns the symbol
  * (raw; CL_UNBOUND when absent) and *status as above; a lazy binding-table
@@ -102,7 +108,23 @@ void cl_register_package(CL_Obj pkg);
 void cl_export_symbol(CL_Obj sym, CL_Obj package);
 void cl_unexport_symbol(CL_Obj sym, CL_Obj package);
 
-/* True iff PACKAGE's exported_symbols list contains SYM.  Per-package
+/* For a holder of the package lock, neither allocates: take SYM off
+ * PACKAGE's exports; remove SYM from PACKAGE altogether, with its export,
+ * shadowing entry and, if it was at home there, its home (CLHS UNINTERN).
+ * The second returns 0 when SYM is not present in PACKAGE. */
+void cl_unexport_symbol_nolock(CL_Obj sym, CL_Obj package);
+int cl_package_remove_symbol_nolock(CL_Obj sym, CL_Obj package);
+
+/* The same two mutations for a caller that does NOT hold the lock: both take
+ * the write lock and neither allocates.  UNINTERN is the remove above.
+ * SHADOWING-IMPORT links SYM through the pre-consed CELL (symbol table) and
+ * SCELL (shadowing list), removing a different symbol of the same name first;
+ * an unused cell becomes garbage. */
+int cl_package_unintern_symbol(CL_Obj sym, CL_Obj package);
+void cl_package_shadowing_import_cells(CL_Obj sym, CL_Obj package,
+                                       CL_Obj cell, CL_Obj scell);
+
+/* True iff PACKAGE exports SYM.  Per-package
  * source of truth; the global CL_SYM_EXPORTED flag is a hint at best. */
 int cl_symbol_external_p(CL_Obj sym, CL_Obj package);
 

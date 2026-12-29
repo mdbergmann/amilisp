@@ -8881,6 +8881,29 @@ y" 1))
               always (= i (funcall (intern (format nil "FASL-GF~D" i)))))
         (funcall 'fasl-gf7) (funcall 'fasl-gf7b)))
 
+; Symbols exported from a package that is not their home, and the bulk
+; conflict check UIOP:DEFINE-PACKAGE uses (lib/asdf.lisp).
+(make-package "RX-HOME" :use nil)
+(make-package "RX-MID" :use nil)
+(make-package "RX-USER" :use nil)
+(dotimes (i 200)
+  (let ((s (intern (format nil "S~D" i) "RX-HOME")))
+    (import s "RX-MID")
+    (export s "RX-MID")))
+(intern "S7" "RX-USER")
+(check "re-export: found, listed, conflict" '(t 200 0 ("S7"))
+  (list (loop for i below 200
+              always (eq :external (nth-value 1 (find-symbol (format nil "S~D" i) "RX-MID"))))
+        (length (amilisp::%package-external-symbols "RX-MID"))
+        (length (amilisp::%package-external-symbols "RX-HOME"))
+        (mapcar #'symbol-name (amilisp::%package-use-conflicts "RX-MID" "RX-USER"))))
+(shadowing-import (make-symbol "S1") "RX-MID")
+(unintern (find-symbol "S2" "RX-MID") "RX-MID")
+(check "re-export: replaced and uninterned symbols are not external" '(:internal nil 198)
+  (list (nth-value 1 (find-symbol "S1" "RX-MID"))
+        (nth-value 1 (find-symbol "S2" "RX-MID"))
+        (length (amilisp::%package-external-symbols "RX-MID"))))
+
 ; Regression: compile-file must not run (make-package) twice.
 ; compile-file + load in the same session must not signal "Package already exists".
 (with-open-file (s "T:fasl-pkgonce.lisp" :direction :output :if-exists :supersede)

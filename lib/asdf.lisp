@@ -722,6 +722,17 @@ or when loading the package is optional."
                (find-package package)
                destination-package)))
 
+  #+amilisp
+  (defun note-inherited (name packages shadowed imported inherited)
+    ;; What ENSURE-INHERITED leaves in the INHERITED table for NAME, once
+    ;; PACKAGES have been used in that order without a conflict.
+    (unless (or (gethash name inherited) (gethash name shadowed) (gethash name imported))
+      (dolist (p packages)
+        (multiple-value-bind (symbol status) (find-symbol name p)
+          (when (eq status :external)
+            (setf (gethash name inherited) (list (symbol-package symbol) p))
+            (return))))))
+
   (defun ensure-package (name &key
                                 nicknames documentation use
                                 shadow shadowing-import-from
@@ -843,16 +854,41 @@ or when loading the package is optional."
                       :format-arguments (list name p)))
               (dolist (sym syms) (ensure-import (symbol-name sym) package pp shadowed imported)))
       ;; handle use-list and mix
-      (dolist (p (append use mix))
+      ;; AmiLisp, without :MIX: only the symbols that conflict with what PACKAGE
+      ;; sees already go through ENSURE-INHERITED.  For all others it would do
+      ;; no more than fill the INHERITED table, 1000 entries for COMMON-LISP
+      ;; alone; NOTE-INHERITED adds the entry of a name when it is asked for.
+      ;; That was 14 of the 17 s it took a 68040 to load this file.
+      #+amilisp
+      (unless mix
+        (let ((done ())
+              (reused (package-use-list package))) ; may conflict among themselves
+          (dolist (p use)
+            (dolist (sym (amilisp::%package-use-conflicts p package (and reused done)))
+              (note-inherited (symbol-name sym) done shadowed imported inherited)
+              (ensure-inherited (symbol-name sym) sym package p nil shadowed imported inherited))
+            (use-package p package)
+            (setf done (append done (list p))))))
+      (dolist (p #+amilisp (and mix (append use mix)) #-amilisp (append use mix))
         (do-external-symbols (sym p) (ensure-inherited (string sym) sym package p nil shadowed imported inherited))
         (use-package p package))
       (loop :for name :being :the :hash-keys :of exported :do
+        #+amilisp (unless mix (note-inherited name use shadowed imported inherited))
         (ensure-symbol name package t recycle shadowed imported inherited exported)
         (ensure-export name package recycle))
       ;; intern dessired symbols
       (dolist (name intern)
+        #+amilisp (unless mix (note-inherited name use shadowed imported inherited))
         (ensure-symbol name package t recycle shadowed imported inherited exported))
+      ;; An inherited symbol is in the INHERITED table by definition, and there
+      ;; is nothing to do for it: without :MIX the present ones are enough.
+      #+amilisp
+      (unless mix
+        (dolist (sym (amilisp::%package-symbols package))
+          (note-inherited (symbol-name sym) use shadowed imported inherited)
+          (ensure-symbol (symbol-name sym) package nil recycle shadowed imported inherited exported)))
       (do-symbols (sym package)
+        #+amilisp (unless mix (return))
         (ensure-symbol (symbol-name sym) package nil recycle shadowed imported inherited exported))
       ;; delete now-deceased packages
       (map () 'delete-package* to-delete)

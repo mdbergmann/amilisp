@@ -111,6 +111,13 @@ static CL_Obj find_own_symbol(const char *name, uint32_t len, CL_Obj package)
 
 /* ---- nolock helpers for internal use under existing lock ---- */
 
+/* The bucket of S among PKG's re-exports, which must have been allocated. */
+static CL_Obj *reexport_bucket(CL_Package *pkg, const CL_Symbol *s)
+{
+    CL_Vector *v = (CL_Vector *)CL_OBJ_TO_PTR(pkg->reexports);
+    return &v->data[s->hash % v->length];
+}
+
 /* Per-package exported-symbols list membership check.  Each package
  * tracks its own export set so a symbol can be EXTERNAL in its home
  * and INTERNAL in a using/importing package (CLHS 11.1).  Holders must
@@ -120,17 +127,14 @@ static int exported_p_nolock(CL_Obj sym, CL_Obj package)
     CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
     CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
     CL_Obj list;
-    /* O(1) answers for the two dominant cases — see CL_SYM_EXPORTED_HOME
-     * in types.h.  (1) PACKAGE is the symbol's home: the exact per-home
-     * flag IS the list membership.  (2) No package at all exports the
-     * symbol (the hint flag is clear): the list cannot contain it.  Only
-     * "exported from a non-home package" (import + export, or exporting
-     * an inherited symbol) still walks the list. */
+    /* PACKAGE is the symbol's home: the exact per-home flag IS the list
+     * membership (CL_SYM_EXPORTED_HOME in types.h).  Any other symbol is
+     * exported from here iff it is in the re-export buckets. */
     if (s->package == package)
         return (s->flags & CL_SYM_EXPORTED_HOME) != 0;
-    if (!(s->flags & CL_SYM_EXPORTED))
+    if (CL_NULL_P(pkg->reexports))
         return 0;
-    list = pkg->exported_symbols;
+    list = *reexport_bucket(pkg, s);
     while (!CL_NULL_P(list)) {
         if (cl_car(list) == sym) return 1;
         list = cl_cdr(list);
@@ -264,6 +268,7 @@ CL_Obj cl_make_package(const char *name)
     pkg->local_nicknames = CL_NIL;
     pkg->shadowing_symbols = CL_NIL;
     pkg->exported_symbols = CL_NIL;
+    pkg->reexports = CL_NIL;
     pkg->bindings = CL_NIL;
     pkg->sym_count = 0;
     return CL_PTR_TO_OBJ(pkg);
@@ -305,11 +310,11 @@ CL_Obj cl_package_find_own_symbol_nolock(const char *name, uint32_t len,
     return find_own_symbol(name, len, package);
 }
 
-/* Push SYM onto PACKAGE's export list through the pre-consed CELL and set
- * the export flags — plain stores only, for use under the write lock by a
- * caller that has already verified SYM is present in PACKAGE and not yet
- * exported (bindtab.c's materialiser).  Mirrors the tail of
- * cl_export_symbol. */
+/* Push SYM, at home in PACKAGE, onto its export list through the pre-consed
+ * CELL and set the export flags — plain stores only, for use under the write
+ * lock by a caller that has just created SYM there (bindtab.c's
+ * materialiser).  Mirrors the tail of cl_export_symbol, which is the way to
+ * export a symbol from a package that may not be its home. */
 void cl_package_push_export_cell_nolock(CL_Obj package, CL_Obj symbol,
                                         CL_Obj cell)
 {
@@ -317,9 +322,7 @@ void cl_package_push_export_cell_nolock(CL_Obj package, CL_Obj symbol,
     CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(symbol);
     ((CL_Cons *)CL_OBJ_TO_PTR(cell))->cdr = pkg->exported_symbols;
     pkg->exported_symbols = cell;
-    s->flags |= CL_SYM_EXPORTED;
-    if (s->package == package)
-        s->flags |= CL_SYM_EXPORTED_HOME;
+    s->flags |= CL_SYM_EXPORTED | CL_SYM_EXPORTED_HOME;
 }
 
 /* The one lookup behind FIND-SYMBOL, INTERN, the reader and use-list
@@ -416,6 +419,77 @@ static CL_Obj lookup_and_materialize(const char *name, uint32_t len,
         return cl_bindtab_materialize(lazy_pkg, name, len, name_idx, def_idx,
                                       want_setter, 0);
     return CL_UNBOUND;
+}
+
+/* The external symbols of USED that a USE-PACKAGE into PACKAGE cannot take
+ * silently, as a fresh list: another symbol of the same name is accessible
+ * in PACKAGE already, or is external in one of the packages in the list
+ * OTHERS, or the symbol has no home package.  OTHERS is for a PACKAGE that
+ * uses USED already: the lookup may then find USED's own symbol and never
+ * get to the one it conflicts with.  Every other
+ * external symbol is either new to PACKAGE or the very symbol it already
+ * sees.  UIOP's ENSURE-PACKAGE asks this instead of examining each symbol
+ * itself (lib/asdf.lisp): COMMON-LISP alone has some 1000 externals, and
+ * it is used by nearly every package.
+ *
+ * The list is walked under the read lock and the lock dropped to cons (see
+ * package_link_symbol_cell for why nothing may allocate under it), so the
+ * common no-conflict walk takes the lock once.  A name PACKAGE would get
+ * from a binding table (bindtab.c) counts as a conflict: it is a different
+ * symbol, just not built yet. */
+CL_Obj cl_package_use_conflicts(CL_Obj used, CL_Obj package, CL_Obj others)
+{
+    CL_Obj result = CL_NIL, cursor = CL_NIL, sym;
+    uint32_t bucket = 0;    /* the re-export bucket that follows CURSOR */
+
+    CL_GC_PROTECT(used);
+    CL_GC_PROTECT(package);
+    CL_GC_PROTECT(others);
+    CL_GC_PROTECT(result);
+    CL_GC_PROTECT(cursor);
+    cl_bindtab_materialize_all(used);
+    cursor = ((CL_Package *)CL_OBJ_TO_PTR(used))->exported_symbols;
+    for (;;) {
+        sym = CL_UNBOUND;
+        pkg_lock_read();
+        for (;;) {
+            CL_Obj candidate, found, lazy_pkg, o;
+            CL_Symbol *s;
+            CL_String *name;
+            int status, name_idx, def_idx, want_setter;
+
+            if (CL_NULL_P(cursor)) {
+                CL_Obj re = ((CL_Package *)CL_OBJ_TO_PTR(used))->reexports;
+                if (CL_NULL_P(re) || bucket == CL_REEXPORT_BUCKETS) break;
+                cursor = ((CL_Vector *)CL_OBJ_TO_PTR(re))->data[bucket++];
+                continue;
+            }
+            candidate = cl_car(cursor);
+            s = (CL_Symbol *)CL_OBJ_TO_PTR(candidate);
+            name = (CL_String *)CL_OBJ_TO_PTR(s->name);
+            cursor = cl_cdr(cursor);
+            found = lookup_nolock(name->data, name->length, package, &status,
+                                  &lazy_pkg, &name_idx, &def_idx, &want_setter);
+            if (CL_NULL_P(s->package) ||
+                (found != candidate && status != 0)) {
+                sym = candidate;
+                break;
+            }
+            for (o = others; !CL_NULL_P(o); o = cl_cdr(o)) {
+                found = find_external_nolock(name->data, name->length, cl_car(o));
+                if (found != CL_UNBOUND && found != candidate) break;
+            }
+            if (!CL_NULL_P(o)) {
+                sym = candidate;
+                break;
+            }
+        }
+        pkg_unlock();
+        if (sym == CL_UNBOUND) break;
+        result = cl_cons(normalize_nil(sym), result);
+    }
+    CL_GC_UNPROTECT(5);
+    return result;
 }
 
 /* Public API: returns CL_NIL when not found (preserved historical contract
@@ -537,8 +611,9 @@ void cl_export_symbol(CL_Obj sym, CL_Obj package)
 {
     CL_Symbol *s;
     CL_String *sname;
-    CL_Obj cell_import, cell_export;
+    CL_Obj cell_import, cell_export, buckets = CL_NIL;
     int conflict;
+    int need_buckets;
     if (CL_NULL_P(sym)) return;
     /* A lazy package (binding table attached) about to IMPORT a symbol
      * that is not present: the import could silently shadow a table name
@@ -560,38 +635,66 @@ void cl_export_symbol(CL_Obj sym, CL_Obj package)
         if (present == CL_UNBOUND)
             cl_bindtab_materialize_all(package);
     }
+    CL_GC_UNPROTECT(2);   /* the loop below roots them for each round */
     /* Pre-cons both cells the locked section might need OUTSIDE the lock
      * (allocating under cl_package_rwlock risks an STW-vs-rwlock deadlock
      * — see package_link_symbol_cell).  An unused cell simply becomes
      * garbage.  All raw pointers are derived after the conses; they stay
      * valid through the lock because no allocation happens under it. */
-    cell_import = cl_cons(sym, CL_NIL);
-    CL_GC_PROTECT(cell_import);
-    cell_export = cl_cons(sym, CL_NIL);
-    CL_GC_UNPROTECT(3);
-    s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-    sname = (CL_String *)CL_OBJ_TO_PTR(s->name);
+    need_buckets =
+        ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->package != package &&
+        CL_NULL_P(((CL_Package *)CL_OBJ_TO_PTR(package))->reexports);
 
-    pkg_lock_write();
+    for (;;) {
+        CL_GC_PROTECT(sym);
+        CL_GC_PROTECT(package);
+        cell_import = cl_cons(sym, CL_NIL);
+        CL_GC_PROTECT(cell_import);
+        buckets = need_buckets ? cl_make_vector(CL_REEXPORT_BUCKETS) : CL_NIL;
+        CL_GC_PROTECT(buckets);
+        cell_export = cl_cons(sym, CL_NIL);
+        CL_GC_UNPROTECT(4);
+        s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
+        sname = (CL_String *)CL_OBJ_TO_PTR(s->name);
 
-    /* If symbol is not present in package's own table, import it first.
-       Per CL spec: "If the symbol is accessible via use-package,
-       it is first imported into package, after which it is exported." */
-    conflict = 0;
-    if (find_own_symbol(sname->data, sname->length, package) == CL_UNBOUND) {
-        conflict = import_symbol_nolock(sym, package, cell_import);
-    }
+        pkg_lock_write();
 
-    /* Add to package's exported list (idempotent). */
-    if (!conflict && !exported_p_nolock(sym, package)) {
-        CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-        ((CL_Cons *)CL_OBJ_TO_PTR(cell_export))->cdr = pkg->exported_symbols;
-        pkg->exported_symbols = cell_export;
+        /* If symbol is not present in package's own table, import it first.
+           Per CL spec: "If the symbol is accessible via use-package,
+           it is first imported into package, after which it is exported." */
+        conflict = 0;
+        if (find_own_symbol(sname->data, sname->length, package) == CL_UNBOUND) {
+            conflict = import_symbol_nolock(sym, package, cell_import);
+        }
+
+        /* Add to package's exported list (idempotent). */
+        if (!conflict && !exported_p_nolock(sym, package)) {
+            CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
+            CL_Obj *head = &pkg->exported_symbols;
+            if (s->package != package) {
+                /* A peer may have installed its vector meanwhile. */
+                if (CL_NULL_P(pkg->reexports)) {
+                    if (CL_NULL_P(buckets)) {
+                        /* The symbol was at home here when we looked without
+                         * the lock and has been uninterned since: allocate
+                         * the vector (outside the lock) and start over. */
+                        pkg_unlock();
+                        need_buckets = 1;
+                        continue;
+                    }
+                    pkg->reexports = buckets;
+                }
+                head = reexport_bucket(pkg, s);
+            }
+            ((CL_Cons *)CL_OBJ_TO_PTR(cell_export))->cdr = *head;
+            *head = cell_export;
+        }
+        break;
     }
     /* Keep the legacy global flag in sync (used by printer / describe
      * fast paths and by FASL loader as a "any package exports this"
      * heuristic).  Source of truth for find-symbol is the per-package
-     * list above — mirrored EXACTLY into CL_SYM_EXPORTED_HOME when
+     * list and buckets above — the list is mirrored EXACTLY into CL_SYM_EXPORTED_HOME when
      * PACKAGE is the symbol's home, so exported_p_nolock can answer the
      * home case without walking the list. */
     if (!conflict) {
@@ -631,17 +734,84 @@ static int pkg_list_remove_eq(CL_Obj *head, CL_Obj item)
     return 0;
 }
 
+void cl_unexport_symbol_nolock(CL_Obj sym, CL_Obj package)
+{
+    CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
+    CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
+
+    if (!exported_p_nolock(sym, package)) return;
+    if (s->package == package) {
+        pkg_list_remove_eq(&pkg->exported_symbols, sym);
+        s->flags &= ~(CL_SYM_EXPORTED | CL_SYM_EXPORTED_HOME);
+    } else {
+        pkg_list_remove_eq(reexport_bucket(pkg, s), sym);
+    }
+}
+
+int cl_package_remove_symbol_nolock(CL_Obj sym, CL_Obj package)
+{
+    CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
+    CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
+    CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
+
+    if (!pkg_list_remove_eq(&tbl->data[s->hash % tbl->length], sym))
+        return 0;
+    pkg->sym_count--;
+    cl_unexport_symbol_nolock(sym, package);
+    pkg_list_remove_eq(&pkg->shadowing_symbols, sym);
+    if (s->package == package)
+        s->package = CL_NIL;
+    return 1;
+}
+
+int cl_package_unintern_symbol(CL_Obj sym, CL_Obj package)
+{
+    int removed;
+    pkg_lock_write();
+    removed = cl_package_remove_symbol_nolock(sym, package);
+    pkg_unlock();
+    return removed;
+}
+
+void cl_package_shadowing_import_cells(CL_Obj sym, CL_Obj package,
+                                       CL_Obj cell, CL_Obj scell)
+{
+    CL_Obj existing, sl;
+    CL_Package *pkg;
+    CL_Symbol *s;
+    CL_String *sname;
+
+    /* One critical section: a peer must not see the old symbol gone and
+     * the new one not yet linked. */
+    pkg_lock_write();
+    s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
+    sname = (CL_String *)CL_OBJ_TO_PTR(s->name);
+    pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
+    existing = find_own_symbol(sname->data, sname->length, package);
+    if (existing != sym) {
+        CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
+        CL_Obj *head = &tbl->data[s->hash % tbl->length];
+        if (existing != CL_UNBOUND)
+            cl_package_remove_symbol_nolock(existing, package);
+        ((CL_Cons *)CL_OBJ_TO_PTR(cell))->cdr = *head;
+        *head = cell;
+        pkg->sym_count++;
+    }
+
+    for (sl = pkg->shadowing_symbols; !CL_NULL_P(sl); sl = cl_cdr(sl))
+        if (cl_car(sl) == sym) break;
+    if (CL_NULL_P(sl)) {
+        ((CL_Cons *)CL_OBJ_TO_PTR(scell))->cdr = pkg->shadowing_symbols;
+        pkg->shadowing_symbols = scell;
+    }
+    pkg_unlock();
+}
+
 void cl_unexport_symbol(CL_Obj sym, CL_Obj package)
 {
-    CL_Symbol *s;
-    CL_Package *pkg;
     if (CL_NULL_P(sym)) return;
-    s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
     pkg_lock_write();
-    pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-    pkg_list_remove_eq(&pkg->exported_symbols, sym);
-    if (s->package == package)
-        s->flags &= ~(CL_SYM_EXPORTED | CL_SYM_EXPORTED_HOME);
+    cl_unexport_symbol_nolock(sym, package);
     pkg_unlock();
 }
 
@@ -929,13 +1099,13 @@ static void export_symbols_where(CL_Obj package, int (*pred)(CL_Obj sym))
             if (CL_NULL_P(list)) break;
             sym = cl_car(list);
             s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-            if (pred == NULL || pred(sym)) {
-                s->flags |= CL_SYM_EXPORTED;
-                /* Every symbol in PACKAGE's own table that passes PRED
-                 * ends up on the export list (already there, or pushed
-                 * below) — so the per-home flag is exact here too. */
-                if (s->package == package)
-                    s->flags |= CL_SYM_EXPORTED_HOME;
+            if ((pred == NULL || pred(sym)) && s->package != package) {
+                cl_export_symbol(sym, package);     /* a re-export */
+            } else if (pred == NULL || pred(sym)) {
+                /* Every symbol at home here that passes PRED ends up on
+                 * the export list (already there, or pushed below) — so
+                 * the per-home flag is exact here too. */
+                s->flags |= CL_SYM_EXPORTED | CL_SYM_EXPORTED_HOME;
                 if (!(s->flags & CL_SYM_LISTED)) {
                     CL_Obj cell;
                     CL_GC_PROTECT(sym);

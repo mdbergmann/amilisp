@@ -346,6 +346,7 @@ void gc_verify_marked(void)
                 gc_verify_check_ref(parent_off, "local_nicknames", p->local_nicknames);
                 gc_verify_check_ref(parent_off, "shadowing", p->shadowing_symbols);
                 gc_verify_check_ref(parent_off, "exported", p->exported_symbols);
+                gc_verify_check_ref(parent_off, "reexports", p->reexports);
                 gc_verify_check_ref(parent_off, "bindings", p->bindings);
                 break;
             }

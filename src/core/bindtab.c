@@ -976,7 +976,7 @@ CL_Obj cl_bindtab_materialize(CL_Obj package, const char *query, uint32_t qlen,
     CL_Obj name_str, sym, cell, ecell, value = CL_UNBOUND, stub = CL_NIL;
     CL_Obj sname_str = CL_NIL, ssym = CL_NIL, scell = CL_NIL, sstub = CL_NIL;
     CL_Obj result, sresult = CL_NIL;
-    int nprot = 0;
+    int nprot = 0, need_export = 0;
 
     /* The queried spelling may point into the heap (a Lisp string's data):
      * copy it before anything can move it.  It is only needed for the
@@ -1080,10 +1080,7 @@ CL_Obj cl_bindtab_materialize(CL_Obj package, const char *query, uint32_t qlen,
             result = existing;
             if (kind >= 0 && (force || definition_missing(existing, kind)))
                 install_definition(existing, kind, value, stub);
-            if (!cl_package_exported_p_nolock(existing, package)) {
-                ((CL_Cons *)CL_OBJ_TO_PTR(ecell))->car = existing;
-                cl_package_push_export_cell_nolock(package, existing, ecell);
-            }
+            need_export = !cl_package_exported_p_nolock(existing, package);
         }
         if (has_setter) {
             CL_Obj sexisting = cl_package_find_own_symbol_nolock((const char *)sbuf, slen, package);
@@ -1100,6 +1097,11 @@ CL_Obj cl_bindtab_materialize(CL_Obj package, const char *query, uint32_t qlen,
         }
     }
     pkg_unlock();
+    if (need_export) {      /* maybe not at home here: may allocate */
+        CL_GC_PROTECT(result); CL_GC_PROTECT(sresult);
+        cl_export_symbol(result, package);
+        CL_GC_UNPROTECT(2);
+    }
 
     /* 4. The DEFSETF pair (allocates — outside the lock; idempotent). */
     if (has_setter && cl_get_setf_updater(result) != sresult) {

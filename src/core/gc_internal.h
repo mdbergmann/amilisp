@@ -356,6 +356,7 @@ void gc_verify_after_sweep(void);
         GC_VISIT(p->local_nicknames);                                         \
         GC_VISIT(p->shadowing_symbols);                                       \
         GC_VISIT(p->exported_symbols);                                        \
+        GC_VISIT(p->reexports);                                               \
         GC_VISIT(p->bindings);                                                \
         break;                                                               \
     }                                                                        \

@@ -316,8 +316,8 @@ typedef struct {
  * ~1950 — per qualified read).  Maintained by package.c alongside the
  * list (export / unexport / bulk export) and cleared wherever a symbol
  * loses or changes its home (unintern, delete-package, add-symbol).
- * A symbol exported from a package that is NOT its home still takes the
- * list walk (CL_SYM_EXPORTED set, home differs) — correct, just slower. */
+ * A symbol exported from a package that is NOT its home is looked up in that
+ * package's `reexports` buckets instead. */
 #define CL_SYM_EXPORTED_HOME 0x40
 
 #define CL_SYMBOL_P(obj) (CL_HEAP_P(obj) && CL_HDR_TYPE(CL_OBJ_TO_PTR(obj)) == TYPE_SYMBOL)
@@ -544,7 +544,8 @@ typedef struct {
     CL_Obj nicknames;   /* List of nickname strings */
     CL_Obj local_nicknames; /* CDR-10: alist ((nick-string . package) ...) */
     CL_Obj shadowing_symbols; /* List of shadowing symbols */
-    CL_Obj exported_symbols;  /* List of symbols this package exports.
+    CL_Obj exported_symbols;  /* List of the symbols AT HOME in this package
+                               * that it exports; see `reexports`.
                                * Per-package because the symbol's home pkg
                                * may have it exported while a using/importing
                                * package does not (or vice versa). */
@@ -560,8 +561,18 @@ typedef struct {
                          * mutation of the symbol set flip the package
                          * eager (materialise all, clear this).  See
                          * specs/raw-bindings-footprint.md, Phase 2. */
+    CL_Obj reexports;   /* NIL, or the exported symbols whose home is another
+                         * package: a vector of CL_REEXPORT_BUCKETS lists,
+                         * by symbol hash.  Apart from exported_symbols
+                         * because their home flag (CL_SYM_EXPORTED_HOME)
+                         * says nothing about this package, and a list walk
+                         * per lookup is what UIOP/COMMON-LISP, with the
+                         * whole of COMMON-LISP re-exported, cannot afford.
+                         * Allocated at the first re-export. */
     uint32_t sym_count;
 } CL_Package;
+
+#define CL_REEXPORT_BUCKETS 128
 
 #define CL_PACKAGE_P(obj) (CL_HEAP_P(obj) && CL_HDR_TYPE(CL_OBJ_TO_PTR(obj)) == TYPE_PACKAGE)
 

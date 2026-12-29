@@ -27,7 +27,11 @@
 #include "types.h"
 
 #define CL_IMAGE_MAGIC   0x434C494Du   /* "CLIM" */
-#define CL_IMAGE_VERSION 6             /* bump on ANY format change.
+#define CL_IMAGE_VERSION 7             /* bump on ANY format change.
+                                        * v7: CL_Package gained the
+                                        * `reexports` slot; a re-exported
+                                        * symbol is no longer on the
+                                        * exported_symbols list.
                                         * v6: EQUAL/EQUALP string keys hash
                                         * through hash_mix (hash_obj) -- the
                                         * bucket chains of a saved table no

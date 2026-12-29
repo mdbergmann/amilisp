@@ -92,7 +92,7 @@ fib 85 → 14, fixnum-loop 163 → 82.
    `cl_hash_string`); symbol-like names probe 10, path strings 36.
    `hash_obj` now runs every string hash through `hash_mix` before the
    bucket mask (average probe 1.6 for all three shapes).  Saved heap
-   images carry bucket chains, so `CL_IMAGE_VERSION` is 6.
+   images carry bucket chains, so `CL_IMAGE_VERSION` went to 6.
    `AMILISP::%HASH-TABLE-BUCKET-STATS` reports (bucket-count, used,
    longest chain) for diagnosing a key population.
 3. **assoc 50 → 14 ms (10.9× → 3.0×)**: `lib/boot.lisp` overrode the C

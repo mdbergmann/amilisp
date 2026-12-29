@@ -548,11 +548,6 @@ static CL_Obj bi_unintern(CL_Obj *args, int nargs)
 {
     CL_Obj sym = args[0];
     CL_Obj pkg_obj;
-    CL_Package *pkg;
-    CL_Vector *tbl;
-    CL_Symbol *s;
-    uint32_t idx;
-    CL_Obj prev, list;
 
     if (!CL_SYMBOL_P(sym)) {
         cl_error(CL_ERR_TYPE, "UNINTERN: not a symbol");
@@ -569,35 +564,7 @@ static CL_Obj bi_unintern(CL_Obj *args, int nargs)
     CL_GC_PROTECT(pkg_obj);
     cl_bindtab_materialize_all(pkg_obj);
     CL_GC_UNPROTECT(2);
-    pkg = (CL_Package *)CL_OBJ_TO_PTR(pkg_obj);
-    tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
-    s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-    idx = s->hash % tbl->length;
-
-    /* Remove from bucket chain */
-    prev = CL_NIL;
-    list = tbl->data[idx];
-    while (!CL_NULL_P(list)) {
-        if (cl_car(list) == sym) {
-            if (CL_NULL_P(prev)) {
-                tbl->data[idx] = cl_cdr(list);
-            } else {
-                CL_Cons *c = (CL_Cons *)CL_OBJ_TO_PTR(prev);
-                c->cdr = cl_cdr(list);
-            }
-            pkg->sym_count--;
-            /* Clear home package if this was it (and the per-home export
-             * flag with it — it tracks the OLD home's list, see types.h) */
-            if (s->package == pkg_obj) {
-                s->package = CL_NIL;
-                s->flags &= ~CL_SYM_EXPORTED_HOME;
-            }
-            return SYM_T;
-        }
-        prev = list;
-        list = cl_cdr(list);
-    }
-    return CL_NIL;
+    return cl_package_unintern_symbol(sym, pkg_obj) ? SYM_T : CL_NIL;
 }
 
 /* (package-name package) */
@@ -682,13 +649,14 @@ static CL_Obj bi_package_symbols(CL_Obj *args, int nargs)
 }
 
 /* (%package-external-symbols package) — list of exported symbols in package.
- * Source of truth is the package's own exported_symbols list (per-package,
- * not the global CL_SYM_EXPORTED flag). */
+ * Source of truth is the package's own exported_symbols list and re-export
+ * buckets (per-package, not the global CL_SYM_EXPORTED flag). */
 static CL_Obj bi_package_external_symbols(CL_Obj *args, int nargs)
 {
     CL_Obj pkg_obj = coerce_to_package(args[0]);
-    CL_Obj list;
+    CL_Obj list, re;
     CL_Obj result = CL_NIL;
+    uint32_t i = 0;
     (void)nargs;
     CL_GC_PROTECT(pkg_obj);
     cl_bindtab_materialize_all(pkg_obj);   /* lazy package: go eager (bindtab.c) */
@@ -698,12 +666,37 @@ static CL_Obj bi_package_external_symbols(CL_Obj *args, int nargs)
      * stale pre-move offset.  Root the cursor itself. */
     list = ((CL_Package *)CL_OBJ_TO_PTR(pkg_obj))->exported_symbols;
     CL_GC_PROTECT(list);
-    while (!CL_NULL_P(list)) {
-        result = cl_cons(cl_normalize_nil_symbol(cl_car(list)), result);
-        list = cl_cdr(list);
+    for (;;) {
+        while (!CL_NULL_P(list)) {
+            result = cl_cons(cl_normalize_nil_symbol(cl_car(list)), result);
+            list = cl_cdr(list);
+        }
+        re = ((CL_Package *)CL_OBJ_TO_PTR(pkg_obj))->reexports;
+        if (CL_NULL_P(re) || i == CL_REEXPORT_BUCKETS) break;
+        list = ((CL_Vector *)CL_OBJ_TO_PTR(re))->data[i++];
     }
     CL_GC_UNPROTECT(3);
     return result;
+}
+
+/* (%package-use-conflicts used package &optional others) — the external
+ * symbols of USED that (use-package used package) could not take silently;
+ * OTHERS is a list of package objects.  See package.h. */
+static CL_Obj bi_package_use_conflicts(CL_Obj *args, int nargs)
+{
+    CL_Obj used, others, p;
+
+    for (p = nargs > 2 ? args[2] : CL_NIL; CL_CONS_P(p); p = cl_cdr(p))
+        if (!CL_PACKAGE_P(cl_car(p)))
+            cl_signal_type_error(cl_car(p), "PACKAGE", "%PACKAGE-USE-CONFLICTS");
+    if (!CL_NULL_P(p))
+        cl_signal_type_error(args[2], "LIST", "%PACKAGE-USE-CONFLICTS");
+    used = coerce_to_package(args[0]);
+    CL_GC_PROTECT(used);
+    p = coerce_to_package(args[1]);
+    CL_GC_UNPROTECT(1);
+    others = nargs > 2 ? args[2] : CL_NIL;
+    return cl_package_use_conflicts(used, p, others);
 }
 
 /* ---- CDR-10: Package-local nicknames ---- */
@@ -775,86 +768,25 @@ static CL_Obj bi_package_used_by_list(CL_Obj *args, int nargs)
     return result;
 }
 
-/* Helper: unintern a symbol from a package's own symbol table (no lock). */
-static void unintern_own_nolock(CL_Obj sym, CL_Obj package)
-{
-    CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-    CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
-    CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-    uint32_t idx = s->hash % tbl->length;
-    CL_Obj prev = CL_NIL, list = tbl->data[idx];
-
-    while (!CL_NULL_P(list)) {
-        if (cl_car(list) == sym) {
-            if (CL_NULL_P(prev))
-                tbl->data[idx] = cl_cdr(list);
-            else {
-                CL_Cons *c = (CL_Cons *)CL_OBJ_TO_PTR(prev);
-                c->cdr = cl_cdr(list);
-            }
-            pkg->sym_count--;
-            if (s->package == package) {
-                s->package = CL_NIL;
-                s->flags &= ~CL_SYM_EXPORTED_HOME;
-            }
-            return;
-        }
-        prev = list;
-        list = cl_cdr(list);
-    }
-}
-
 /* Per CLHS, shadowing-import replaces conflicting symbols instead of
    signaling an error.  If sym is already present (same object), just
    ensure it is on the shadowing list.  If a *different* symbol with
    the same name is present, unintern the old one first, then import. */
 static void shadowing_import_one(CL_Obj sym, CL_Obj package)
 {
-    CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-    CL_String *sname = (CL_String *)CL_OBJ_TO_PTR(s->name);
-    CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-    CL_Obj existing = cl_package_find_symbol_nolock(sname->data, sname->length, package);
+    CL_Obj cell, scell;
 
-    if (existing == sym) {
-        /* Already present — just ensure on shadowing list */
-    } else if (existing != CL_UNBOUND) {
-        /* Different symbol with same name — remove old, import new */
-        unintern_own_nolock(existing, package);
-        /* Re-fetch pkg pointer (unintern doesn't allocate, but be safe) */
-        pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-        {
-            CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
-            uint32_t idx = s->hash % tbl->length;
-            CL_GC_PROTECT(package);
-            CL_GC_PROTECT(sym);
-            tbl->data[idx] = cl_cons(sym, tbl->data[idx]);
-            CL_GC_UNPROTECT(2);
-            pkg->sym_count++;
-        }
-    } else {
-        /* Not present at all — plain import */
-        CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
-        uint32_t idx = s->hash % tbl->length;
-        CL_GC_PROTECT(package);
-        CL_GC_PROTECT(sym);
-        tbl->data[idx] = cl_cons(sym, tbl->data[idx]);
-        CL_GC_UNPROTECT(2);
-        pkg->sym_count++;
-    }
+    if (CL_NULL_P(sym)) return;     /* as IMPORT and EXPORT do */
+    /* Both conses first: the linking runs under the package lock, where
+     * nothing may allocate. */
+    CL_GC_PROTECT(sym);
+    CL_GC_PROTECT(package);
+    cell = cl_cons(sym, CL_NIL);
+    CL_GC_PROTECT(cell);
+    scell = cl_cons(sym, CL_NIL);
+    CL_GC_UNPROTECT(3);
 
-    /* Add to shadowing symbols list if not already there */
-    {
-        CL_Obj sl = pkg->shadowing_symbols;
-        while (!CL_NULL_P(sl)) {
-            if (cl_car(sl) == sym) return;
-            sl = cl_cdr(sl);
-        }
-        CL_GC_PROTECT(package);
-        CL_GC_PROTECT(sym);
-        pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
-        pkg->shadowing_symbols = cl_cons(sym, pkg->shadowing_symbols);
-        CL_GC_UNPROTECT(2);
-    }
+    cl_package_shadowing_import_cells(sym, package, cell, scell);
 }
 
 /* (shadowing-import symbol &optional package) */
@@ -1014,6 +946,7 @@ void cl_builtins_package_init(void)
     defun("LIST-ALL-PACKAGES", bi_list_all_packages, 0, 0);
     cl_register_builtin("%PACKAGE-SYMBOLS", bi_package_symbols, 1, 1, cl_package_amilisp);
     cl_register_builtin("%PACKAGE-EXTERNAL-SYMBOLS", bi_package_external_symbols, 1, 1, cl_package_amilisp);
+    cl_register_builtin("%PACKAGE-USE-CONFLICTS", bi_package_use_conflicts, 2, 3, cl_package_amilisp);
     cl_register_builtin("%SET-CURRENT-PACKAGE", bi_pct_set_current_package, 1, 1, cl_package_amilisp);
     /* Package-local nicknames (CDR-10) live in AMILISP.
      * CL :uses AMILISP so internal code (boot.lisp, clos.lisp, tests)
