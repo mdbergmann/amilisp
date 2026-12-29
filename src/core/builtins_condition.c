@@ -1364,6 +1364,7 @@ static void signal_cell_error(CL_Obj type_sym, CL_Obj name,
     } else
         sym_name = "?";
 
+    CL_GC_PROTECT(type_sym);
     CL_GC_PROTECT(name);
 
     snprintf(msgbuf, sizeof(msgbuf), "%s: %s", report_prefix, sym_name);
@@ -1381,7 +1382,7 @@ static void signal_cell_error(CL_Obj type_sym, CL_Obj name,
 
     cond = cl_make_condition(type_sym, slots, report);
 
-    CL_GC_UNPROTECT(3); /* name, report, slots */
+    CL_GC_UNPROTECT(4); /* type_sym, name, report, slots */
 
     /* Root cond across the signal — see signal_type_error_core. */
     CL_GC_PROTECT(cond);

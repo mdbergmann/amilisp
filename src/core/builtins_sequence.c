@@ -1189,12 +1189,17 @@ static CL_Obj remove_from_list(CL_Obj seq, int32_t start, int32_t end,
 static int del_elem_match(int mode, CL_Obj item, CL_Obj test_fn,
                           CL_Obj key_fn, CL_Obj elem)
 {
-    if (mode == 0) {
-        CL_Obj keyed = apply_key(key_fn, elem);
-        return !CL_NULL_P(call_test(test_fn, item, keyed));
-    } else if (mode == 3) {
-        CL_Obj keyed = apply_key(key_fn, elem);
-        return CL_NULL_P(call_test(test_fn, item, keyed));
+    if (mode == 0 || mode == 3) {
+        CL_Obj keyed;
+        int r;
+        /* By-value copies: the caller's roots do not forward them when the
+         * :key function compacts. */
+        CL_GC_PROTECT(item);
+        CL_GC_PROTECT(test_fn);
+        keyed = apply_key(key_fn, elem);
+        CL_GC_UNPROTECT(2);
+        r = !CL_NULL_P(call_test(test_fn, item, keyed));
+        return mode == 0 ? r : !r;
     } else if (mode == 1) {
         return seq_pred_match(item, key_fn, elem);
     }
@@ -1239,7 +1244,9 @@ static CL_Obj delete_from_list(CL_Obj seq, int32_t start, int32_t end,
         if (skip_count < 0) skip_count = 0;
     }
 
-    cur = seq;
+    /* Not `seq`: that by-value copy is unrooted and stale if the counting
+     * pass compacted.  `head` is rooted and still names the first cons. */
+    cur = head;
     i = 0;
     while (!CL_NULL_P(cur)) {
         int should_remove = 0;

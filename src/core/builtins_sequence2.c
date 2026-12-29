@@ -1051,8 +1051,9 @@ static CL_Obj list_merge_sort(CL_Obj list, CL_Obj pred, CL_Obj key_fn)
  * (not a platform_alloc C array) is required: the merge loop below runs
  * user :key/predicate code that can compact, and only a heap vector's
  * elements are traced and forwarded across that.  Caller must GC-protect
- * the returned handle.  seq must be GC-protected by the caller (the
- * cl_make_vector here can itself compact). */
+ * the returned handle.  SEQ is rooted here: it is a by-value copy, which a
+ * root on the caller's own variable does not forward when cl_make_vector
+ * compacts (MERGE then read its input from a dead block). */
 static CL_Obj seq_to_gc_vector(CL_Obj seq, int32_t *out_len)
 {
     int32_t len, i;
@@ -1060,13 +1061,14 @@ static CL_Obj seq_to_gc_vector(CL_Obj seq, int32_t *out_len)
     CL_Obj cur;
 
     if (CL_NULL_P(seq)) { *out_len = 0; return CL_NIL; }
+    CL_GC_PROTECT(seq);
 
     if (CL_CONS_P(seq)) {
         len = 0;
         cur = seq;
         while (!CL_NULL_P(cur)) { len++; cur = cl_cdr(cur); }
         vec = cl_make_vector((uint32_t)len);
-        /* Filling allocates nothing; re-read the (caller-protected) seq
+        /* Filling allocates nothing; re-read the rooted seq
          * after the allocation above. */
         cur = seq;
         for (i = 0; i < len; i++) {
@@ -1101,9 +1103,11 @@ static CL_Obj seq_to_gc_vector(CL_Obj seq, int32_t *out_len)
                     (CL_ByteVector *)CL_OBJ_TO_PTR(seq), (uint32_t)i));
     } else {
         *out_len = 0;
+        CL_GC_UNPROTECT(1);
         cl_error(CL_ERR_TYPE, "MERGE: not a sequence");
         return CL_NIL;
     }
+    CL_GC_UNPROTECT(1);
     *out_len = len;
     return vec;
 }

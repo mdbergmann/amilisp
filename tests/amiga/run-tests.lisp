@@ -2782,6 +2782,36 @@ y" 1))
   (handler-case (sort (vector 3 1 2) (lambda (a b) (error "cmp ~A ~A" a b)))
     (error () 'unwound)))
 
+; DELETE on a list: item and test survive a :key that compacts the heap
+(let ((run (lambda (kw)
+             (let* ((hole (make-array 500)) (item (copy-seq "needle"))
+                    (l (list "a" "needle" "b")))
+               (delete item l kw (lambda (x y) (string= x y))
+                       :key (lambda (x) (setq hole nil) (ext:gc-compact)
+                              (make-string 8192) x))))))
+  (check "delete :test, compacting :key" '("a" "b") (funcall run :test))
+  (check "delete :test-not, compacting :key" '("needle") (funcall run :test-not)))
+
+; ... and the list itself across the counting pass of :from-end + :count
+(check "delete :from-end :count, compacting :key" '("needle" "a" "b")
+  (let* ((hole (make-array 500)) (item (copy-seq "needle"))
+         (l (list "needle" "a" "needle" "b")))
+    (delete item l :from-end t :count 1
+            :test (lambda (x y) (string= x y))
+            :key (lambda (x) (setq hole nil) (ext:gc-compact)
+                   (make-string 8192) x))))
+
+; MERGE collects its inputs into fresh vectors: under allocation pressure
+; (collections at arbitrary points) no input may be read from its old place
+(check "merge under allocation pressure" nil
+  (let ((bad nil))
+    (dotimes (i 300 bad)
+      (make-array (* 16 (1+ (mod i 64))))
+      (unless (and (equalp (merge 'bit-vector (copy-seq #*011) (copy-seq #*001) #'<) #*000111)
+                   (equalp (merge 'vector (list 1 3 5) (vector 2 4 6) #'<) #(1 2 3 4 5 6))
+                   (string= (merge 'string (copy-seq "ace") (copy-seq "bdf") #'char<) "abcdef"))
+        (setq bad i)))))
+
 ; find/position with :key
 (check "find with key" '(2 b) (find 2 '((1 a) (2 b) (3 c)) :key #'car))
 (check "position with key" 1 (position 2 '((1 a) (2 b) (3 c)) :key #'car))

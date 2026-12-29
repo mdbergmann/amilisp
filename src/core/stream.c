@@ -2122,8 +2122,11 @@ void cl_socket_stream_set_timeout(CL_Obj stream, int which, uint32_t ms)
 
 CL_Obj cl_make_synonym_stream(CL_Obj symbol)
 {
-    CL_Obj s = cl_make_stream(CL_STREAM_IO, CL_STREAM_SYNONYM);
+    CL_Obj s;
     CL_Stream *st;
+    CL_GC_PROTECT(symbol);    /* by-value copy; cl_make_stream may compact */
+    s = cl_make_stream(CL_STREAM_IO, CL_STREAM_SYNONYM);
+    CL_GC_UNPROTECT(1);
     if (CL_NULL_P(s)) return CL_NIL;
     st = (CL_Stream *)CL_OBJ_TO_PTR(s);
     st->string_buf = symbol;  /* Store the symbol */

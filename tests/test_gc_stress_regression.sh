@@ -6652,6 +6652,66 @@ EOF
 out=$(run_stress "$WORK/reexport.lisp")
 check_contains "re-exports and use conflicts under GC stress" "REEXPORT:20:T:30:T" "$out"
 
+# By-value CL_Obj parameters: a helper that allocates and then reads its own
+# parameter needs its own root -- the caller's forwards only the caller's
+# variable.  Dropping *G*, allocated just below the operands, makes the very
+# next collection slide them; the hole's size runs through a range so that
+# for some of them the new object lands on the operand's old place (a stale
+# offset into bytes nobody overwrote still reads right).  The bit-vector
+# MERGE above failed only under AMILISP_GC_STRESS_IMMIX=8.
+cat > "$WORK/byvalue.lisp" <<'EOF'
+(defvar *g* nil)
+(defvar *n* 1)
+(defun hole () (setq *g* (make-array *n* :initial-element 7)) nil)
+(defun chk (name ok) (unless ok (format t "BYVALUE-BAD:~A~%" name)))
+(defun try-merge (type a b want)
+  (let ((r (merge type a (progn (setq *g* nil) b) #'<)))
+    (chk (list :merge type *n*) (equalp r want))))
+(dotimes (i 48)
+  (setq *n* (1+ i))
+  (hole) (try-merge 'bit-vector (copy-seq #*011) (copy-seq #*001) #*000111)
+  (hole) (try-merge 'vector (vector 1 3 5) (vector 2 4 6) #(1 2 3 4 5 6))
+  (hole) (try-merge 'vector (list 1 3 5) (list 2 4 6) #(1 2 3 4 5 6))
+  (hole) (let ((a (copy-seq "ace")) (b (copy-seq "bdf")))
+           (chk :merge-string
+                (string= "abcdef"
+                         (merge 'string a (progn (setq *g* nil) b) #'char<))))
+  (hole) (try-merge 'vector
+                    (make-array 2 :element-type '(unsigned-byte 8)
+                                  :initial-contents '(1 3))
+                    (make-array 2 :element-type '(unsigned-byte 8)
+                                  :initial-contents '(2 4))
+                    #(1 2 3 4))
+  ;; DELETE on a list: the item and the test across a consing :key
+  (hole) (let ((item (copy-seq "needle")) (l (list "a" "needle" "b")))
+           (chk :delete
+                (equal '("a" "b")
+                       (delete item l :test (lambda (x y) (string= x y))
+                               :key (lambda (x) (setq *g* nil) (list x) x)))))
+  (hole) (let ((item (copy-seq "needle")) (l (list "a" "needle" "b")))
+           (chk :delete-test-not
+                (equal '("needle")
+                       (delete item l :test-not (lambda (x y) (string= x y))
+                               :key (lambda (x) (setq *g* nil) (list x) x)))))
+  ;; ... and the list itself across the counting pass of :from-end + :count
+  (hole) (let ((item (copy-seq "needle"))
+               (l (list "needle" "a" "needle" "b")))
+           (chk :delete-from-end
+                (equal '("needle" "a" "b")
+                       (delete item l :from-end t :count 1
+                               :test (lambda (x y) (string= x y))
+                               :key (lambda (x) (setq *g* nil) (list x) x)))))
+  (hole) (let ((s (make-symbol "SYN-TARGET")))
+           (chk :synonym-stream
+                (eq s (synonym-stream-symbol
+                       (make-synonym-stream (progn (setq *g* nil) s)))))))
+(format t "BYVALUE-DONE~%")
+EOF
+out=$(run_stress "$WORK/byvalue.lisp")
+check_contains "by-value parameters survive a sliding collection" "BYVALUE-DONE" "$out"
+check_absent   "no stale by-value parameter (MERGE, DELETE, synonym stream)" \
+    "BYVALUE-BAD\|BADMARK\|ERROR" "$out"
+
 echo ""
 echo "$passed passed, $failed failed, $total total"
 [ "$failed" -eq 0 ]

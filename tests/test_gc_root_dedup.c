@@ -254,6 +254,37 @@ TEST(acons_compacting_test)
         "((5 . 50) (3 . 30) (1 . 10))");
 }
 
+/* DELETE on a list tests each element through a helper that takes item and
+ * test BY VALUE and runs :key first: a key that compacts must not leave the
+ * helper with stale copies (the caller's roots forward the caller's
+ * variables only).  The dropped vector below ITEM makes it really move. */
+#define COMPACTING_DELETE(kw) \
+    "(let* ((hole (make-array 500)) (item (copy-seq \"needle\"))" \
+    "       (l (list \"a\" \"needle\" \"b\")))" \
+    " (delete item l " kw " (lambda (x y) (string= x y))" \
+    "  :key (lambda (x) (setq hole nil) (ext:gc-compact)" \
+    "         (make-string 8192) (make-string 8192) x)))"
+
+TEST(delete_compacting_key)
+{
+    ASSERT_STR_EQ(eval_print(COMPACTING_DELETE(":test")), "(\"a\" \"b\")");
+    ASSERT_STR_EQ(eval_print(COMPACTING_DELETE(":test-not")), "(\"needle\")");
+}
+
+/* :from-end with :count walks the list twice.  The first walk runs :key and
+ * can compact, so the second must not restart from a stale list offset. */
+TEST(delete_from_end_compacting_key)
+{
+    ASSERT_STR_EQ(eval_print(
+        "(let* ((hole (make-array 500)) (item (copy-seq \"needle\"))"
+        "       (l (list \"needle\" \"a\" \"needle\" \"b\")))"
+        " (delete item l :from-end t :count 1"
+        "  :test (lambda (x y) (string= x y))"
+        "  :key (lambda (x) (setq hole nil) (ext:gc-compact)"
+        "         (make-string 8192) (make-string 8192) x)))"),
+        "(\"needle\" \"a\" \"b\")");
+}
+
 int main(void)
 {
     setup();
@@ -267,6 +298,8 @@ int main(void)
     RUN(sublis_compacting_test);
     RUN(adjoin_compacting_test);
     RUN(acons_compacting_test);
+    RUN(delete_compacting_key);
+    RUN(delete_from_end_compacting_key);
 
     teardown();
     REPORT();
