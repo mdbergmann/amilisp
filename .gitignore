@@ -21,6 +21,7 @@ verify/realamiga/*
 !verify/realamiga/make-editor-image.sh
 !verify/realamiga/run-gc-phase0.sh
 !verify/realamiga/wbrun.c
+!verify/realamiga/hostbeat.c
 !verify/realamiga/regtest.c
 !verify/realamiga/stackprobe.c
 !verify/realamiga/fpuregtest.c

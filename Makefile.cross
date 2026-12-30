@@ -204,13 +204,23 @@ ALL_SRCS = $(MAIN_SRC) $(PLATFORM_SRC) $(CORE_SRC) $(JIT_SRC)
 ALL_OBJS = $(patsubst $(SRCDIR)/%.c,$(BUILDDIR)/%.o,$(ALL_SRCS)) \
            $(patsubst $(SRCDIR)/%.s,$(BUILDDIR)/%.o,$(PLATFORM_ASM) $(JIT_ASM))
 
+HOSTBEAT = build/amiga/hostbeat
+
 .PHONY: amiga test-amiga test-amiga-lowend examples-amiga image-amiga editor-image-amiga clean check-toolchain
 
-amiga: check-toolchain $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun
+amiga: check-toolchain $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun $(HOSTBEAT)
 
 # wbrun: starts a program the way Workbench does (verify/realamiga/wbrun.c);
 # the suite's Workbench-start leg runs amilisp through it.
 $(BUILDDIR)/wbrun: verify/realamiga/wbrun.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
+# hostbeat: works around replies FS-UAE's host drives lose (the file's header
+# has the story).  Built straight into build/amiga/, where call-on-ustartup
+# starts it for every emulator run; it is a tool of the harness, not a
+# variant under test, so FPU=/GC=/BUILDDIR= do not matter to it.
+$(HOSTBEAT): verify/realamiga/hostbeat.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
@@ -281,7 +291,7 @@ $(BUILDDIR)/%.o: $(SRCDIR)/%.s
 # rule, also because of FPU= variant switching: an up-to-date $(BUILDDIR)/amilisp
 # skips the link rule, and FS-UAE would silently test whichever variant was
 # deployed last.
-test-amiga: $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun
+test-amiga: $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun $(HOSTBEAT)
 	@mkdir -p build/amiga
 	cp $(BUILDDIR)/amilisp build/amiga/amilisp
 	cp $(BUILDDIR)/wbrun build/amiga/wbrun
@@ -296,7 +306,7 @@ test-amiga: $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun
 # Run the GUI example programs (examples/amiga/gfx/ and reaction/) unattended
 # in FS-UAE and photograph every window and custom screen into
 # build/amiga/shots/*.png — see verify/realamiga/run-examples.sh.
-examples-amiga: $(BUILDDIR)/amilisp
+examples-amiga: $(BUILDDIR)/amilisp $(HOSTBEAT)
 	verify/realamiga/run-examples.sh $(BUILDDIR)/amilisp
 
 # Bare-boot heap image for deployment (specs/image-save-load.md, README
@@ -307,19 +317,19 @@ examples-amiga: $(BUILDDIR)/amilisp
 # where startup looks (PROGDIR:).  make-binary-release.sh runs the same
 # script against the staged release layout, so the shipped images come from
 # the shipped FASLs.
-image-amiga: $(BUILDDIR)/amilisp
+image-amiga: $(BUILDDIR)/amilisp $(HOSTBEAT)
 	verify/realamiga/make-image.sh $(BUILDDIR)
 
 # The Clamacs editor's heap image beside the binary (BUILDDIR/clamacs.img),
 # saved + verified in FS-UAE from the submodule's sources: the editor's
 # files are staged under build/editor-lib/lib/clamacs/ the way the release
 # ships them (verify/realamiga/make-editor-image.sh wants a lib/clamacs/).
-editor-image-amiga: $(BUILDDIR)/amilisp
+editor-image-amiga: $(BUILDDIR)/amilisp $(HOSTBEAT)
 	rm -rf build/editor-lib && mkdir -p build/editor-lib/lib/clamacs
 	cp clamacs/lisp/*.lisp clamacs/scripts/save-editor-image.lisp clamacs/scripts/verify-editor-image.lisp build/editor-lib/lib/clamacs/
 	verify/realamiga/make-editor-image.sh $(BUILDDIR) build/editor-lib
 
-test-amiga-lowend: $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun
+test-amiga-lowend: $(BUILDDIR)/amilisp $(BUILDDIR)/wbrun $(HOSTBEAT)
 	@if [ "$(FPU)" = "1" ]; then \
 		echo "ERROR: test-amiga-lowend runs an FPU-less 68020 config — the FPU=1 binary cannot run there."; \
 		exit 1; \
@@ -416,6 +426,12 @@ verify-amiga:
 	fi
 	@if ! grep -q "EXECUTABLE-WB-PASSED" build/amiga/test-results.log; then \
 		echo "=== Amiga verification FAILED (delivered executable, Workbench start) ==="; \
+		exit 1; \
+	fi
+	@# hostbeat must have run to the end: without it a reply lost by FS-UAE
+	@# stops the suite for minutes at random (verify/realamiga/hostbeat.c).
+	@if ! grep -q "HOST-BEAT-ALIVE" build/amiga/test-results.log; then \
+		echo "=== Amiga verification FAILED (hostbeat was not running) ==="; \
 		exit 1; \
 	fi
 	@# The driver (call-on-ustartup) writes "=== run end ===" only after

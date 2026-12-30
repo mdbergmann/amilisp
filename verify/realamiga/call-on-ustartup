@@ -18,6 +18,14 @@
 ; subtract the known ~38 s boot-to-REPL on this config to estimate
 ; test-suite time.
 ;
+; hostbeat (verify/realamiga/hostbeat.c): FS-UAE now and then loses the reply
+; to a packet for a host drive, and the program waiting for it stops until the
+; next packet.  A packet every 2 s turns that into a short pause.  Before the
+; override below, so every kind of emulator run has it.
+IF EXISTS AmiLisp:build/amiga/hostbeat
+  run >NIL: AmiLisp:build/amiga/hostbeat
+ENDIF
+;
 ; One-shot boot override: a host-side launcher (e.g. the games'
 ; run-amiga.sh) may drop an AmigaDOS script at
 ; AmiLisp:build/amiga/boot-override to run INSTEAD of the test suite.
@@ -156,6 +164,11 @@ ELSE
 ENDIF
 delete >NIL: build/amiga/wb-project.lisp build/amiga/wb-project.lisp.info
 delete >NIL: build/amiga/exe-test build/amiga/exe-test.info build/amiga/exe-wb.log
+; Status sets WARN when no such command is running.
+status >NIL: COMMAND=AmiLisp:build/amiga/hostbeat
+IF NOT WARN
+  echo "HOST-BEAT-ALIVE" >>build/amiga/test-results.log
+ENDIF
 echo "=== run end ===" >>build/amiga/test-results.log
 date >>build/amiga/test-results.log
 ; Quit FS-UAE so `make test-amiga` returns without manual intervention.

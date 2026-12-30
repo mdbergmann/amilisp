@@ -789,7 +789,8 @@ void *platform_tls_get(void)
  * from the interrupt (user stack, the exception frame's PC) and the
  * Forbid() is then BROKEN so the watcher can write the record.  The
  * process is not to be trusted after that line in the dump -- it was
- * wedged, and its nesting count is now off by one.
+ * wedged, and its nesting count is now too low by every Forbid() it was in
+ * (td + 1 in the record).
  *
  * The watcher and the server run code from our seglist, so both must be
  * gone before the program is: platform_process_exit stops them, and an

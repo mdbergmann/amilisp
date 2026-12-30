@@ -11,10 +11,14 @@
 ;;;;     included, so the vertical-blank server must record the task, break
 ;;;;     the Forbid() after 5 s and let the watcher write that down.
 ;;;;
-;;;; After 2 the task's nesting count is one too low (the diagnostic set it
-;;;; to "not forbidden" under a Forbid() the task still owes a Permit() for),
-;;;; so the check takes one more Forbid() to stand level again before it
-;;;; exits.  A leg of its own for that reason.
+;;;; After 2 the task's nesting count is too low: the diagnostic set it to
+;;;; "not forbidden" while the task still owed one Permit() per Forbid() it was
+;;;; in -- ours, and usually a second one inside the clock call the spin makes.
+;;;; WC-LEVEL reads the count and settles it exactly, before anything else is
+;;;; done: this is the Shell's own process, so a count left at -2 would make
+;;;; every Forbid() of the legs after this one do nothing (until 2026-12-30 it
+;;;; did, and they hung at random: the Shell in exec's wait list, marked
+;;;; running, its signal delivered).
 
 (require "amiga/raw/exec")
 
@@ -30,11 +34,25 @@
                 do (write-line line text)))
         "")))
 
+;; ExecBase->TDNestCnt, the running task's count: -1 = not forbidden.
+(defun wc-nesting ()
+  (let ((n (ffi:peek-u8 (ffi:make-foreign-pointer
+                         (+ (ffi:peek-u32 (ffi:make-foreign-pointer 4)) #x127)))))
+    (if (> n 127) (- n 256) n)))
+
+(defun wc-level ()
+  (loop for n = (wc-nesting)
+        until (= n -1)
+        do (if (< n -1)
+               (amiga.raw.exec:forbid)
+               (amiga.raw.exec:permit))))
+
 (defun wc-has (text &rest needles)
   (every (lambda (needle) (search needle text)) needles))
 
 ;; warm both functions up: under Forbid() nothing may compile or collect
 (wc-spin 0)
+(wc-level)
 (wc-report)
 
 ;; output is what the watcher counts as progress: the silence starts here,
@@ -55,13 +73,14 @@
   (finish-output)
   (amiga.raw.exec:forbid)
   (wc-spin 7)                           ; caught at 5 s, written by 6 s
-  (amiga.raw.exec:permit)
+  (wc-level)
   (let* ((forbidden (wc-report))
          (caught (wc-has forbidden
                          "ran FORBIDDEN for 5 s without a break"
-                         "the diagnostic broke that Forbid()")))
-    (when caught (amiga.raw.exec:forbid))   ; level again, see above
+                         "the diagnostic broke that Forbid()"))
+         (level (= (wc-nesting) -1)))
     (format t "WEDGE-DIAG forbidden spin reported: ~A~%" (and caught t))
-    (format t "~A~%" (if (and task-dump caught)
+    (format t "WEDGE-DIAG nesting count level again: ~A~%" level)
+    (format t "~A~%" (if (and task-dump caught level)
                          "WEDGE-DIAG-PASSED"
                          "WEDGE-DIAG-FAILED"))))
