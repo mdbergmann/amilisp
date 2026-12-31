@@ -697,32 +697,6 @@ void cl_mv_close_join(CL_Compiler *c, int ok_chain, int stale_chain,
     c->mv_state = merged;
 }
 
-/* cl_mv_close_join for a join fed by an explicit patch array rather than
- * pending-jump chains — the local-jump BLOCK exits and the loop epilogue,
- * whose arms store their result into a slot and jump to a shared reload.
- * STALE_MASK has bit i set when patches[i] left the MV state stale. */
-void cl_mv_close_patch_join(CL_Compiler *c, const int *patches, int n,
-                            uint32_t stale_mask, int merged)
-{
-    int i;
-    int fall_stale = (c->mv_state == CL_MV_STALE);
-    if ((stale_mask != 0 || fall_stale) && merged == CL_MV_MANY) {
-        int over = 0;
-        if (!fall_stale) over = cl_emit_jump(c, OP_JMP);
-        for (i = 0; i < n; i++)
-            if (stale_mask & ((uint32_t)1 << i)) cl_patch_jump(c, patches[i]);
-        cl_emit(c, OP_MV_RESET);
-        if (!fall_stale) cl_patch_jump(c, over);
-        for (i = 0; i < n; i++)
-            if (!(stale_mask & ((uint32_t)1 << i))) cl_patch_jump(c, patches[i]);
-        c->mv_state = CL_MV_MANY;
-        return;
-    }
-    for (i = 0; i < n; i++)
-        cl_patch_jump(c, patches[i]);
-    c->mv_state = merged;
-}
-
 /* Pending-jump chains: instead of collecting patch positions in a
  * caller-side array, thread the pending list through the 32-bit operand
  * placeholders themselves — each unpatched jump's operand temporarily
@@ -3566,12 +3540,11 @@ static int is_composite_cadr(CL_Obj sym)
  * Both the C (defun (setf foo)) path and the Lisp CLOS :accessor path go
  * through this (the latter via the %SETF-STORE-SYMBOL builtin), so they always
  * agree on the same symbol for a given accessor. */
-CL_Obj cl_setf_store_symbol(CL_Obj accessor)
+static uint32_t setf_store_name(CL_Obj accessor, char *buf, size_t bufsz)
 {
     extern CL_Obj cl_package_cl;
     CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(accessor);
     CL_String *sname = (CL_String *)CL_OBJ_TO_PTR(sym->name);
-    char buf[512];
     int len;
     /* Standard COMMON-LISP accessors keep the canonical unqualified
      * %SETF-<name> form: their setters are hand-written (C builtins like
@@ -3583,16 +3556,49 @@ CL_Obj cl_setf_store_symbol(CL_Obj accessor)
     if (!CL_NULL_P(sym->package) && sym->package != cl_package_cl) {
         CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(sym->package);
         CL_String *pname = (CL_String *)CL_OBJ_TO_PTR(pkg->name);
-        len = snprintf(buf, sizeof(buf), "%%SETF-%.*s::%.*s",
+        len = snprintf(buf, bufsz, "%%SETF-%.*s::%.*s",
                        (int)pname->length, pname->data,
                        (int)sname->length, sname->data);
     } else {
         /* COMMON-LISP accessor, or an uninterned symbol with no package. */
-        len = snprintf(buf, sizeof(buf), "%%SETF-%.*s",
+        len = snprintf(buf, bufsz, "%%SETF-%.*s",
                        (int)sname->length, sname->data);
     }
-    if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;
-    return cl_intern_in(buf, (uint32_t)len, cl_package_amilisp);
+    if (len >= (int)bufsz) len = (int)bufsz - 1;
+    return (uint32_t)len;
+}
+
+CL_Obj cl_setf_store_symbol(CL_Obj accessor)
+{
+    char buf[512];
+    uint32_t len = setf_store_name(accessor, buf, sizeof(buf));
+    return cl_intern_in(buf, len, cl_package_amilisp);
+}
+
+/* A FLET/LABELS function named (SETF ACCESSOR) is registered in the local
+ * function namespace under ACCESSOR's store symbol (local_fun_env_name in
+ * compiler_special.c).  Returns that symbol when such a function is in scope
+ * here, else NIL.  Interns no new name -- this runs for every SETF of a
+ * compound place, nearly all of which have no local writer -- but finding a
+ * demand-interned builtin (%SETF-AREF ...) materialises it, so it can compact. */
+static CL_Obj local_setf_fn_symbol(CL_Compiler *c, CL_Obj accessor)
+{
+    CL_CompEnv *e;
+    CL_Obj sym;
+    char buf[512];
+    uint32_t len;
+    int status = 0;
+
+    for (e = c->env; e; e = e->parent)
+        if (e->local_fun_count > 0) break;
+    if (!e) return CL_NIL;
+    len = setf_store_name(accessor, buf, sizeof(buf));
+    sym = cl_find_symbol_with_status(buf, len, cl_package_amilisp, &status);
+    if (status == 0) return CL_NIL;
+    if (cl_env_lookup_local_fun(c->env, sym) >= 0 ||
+        cl_env_resolve_fun_upvalue(c->env, sym) >= 0)
+        return sym;
+    return CL_NIL;
 }
 
 static CL_Obj resolve_setf_fn_symbol(CL_Obj accessor)
@@ -3613,6 +3619,135 @@ static CL_Obj resolve_setf_fn_symbol(CL_Obj accessor)
     if (CL_NULL_P(setf_fn))
         setf_fn = cl_setf_store_symbol(accessor);
     return setf_fn;
+}
+
+/* Compile (setf PLACE VAL_FORM) as a call of the (setf foo) function named by
+ * the symbol SETF_FN.  LOCAL_P: SETF_FN names a FLET/LABELS function in scope,
+ * so the call must go through function-name lookup instead of a global FLOAD. */
+static void compile_setf_fn_call(CL_Compiler *c, CL_Obj setf_fn, CL_Obj place,
+                                 CL_Obj val_form, int local_p)
+{
+    CL_GC_PROTECT(place);
+    CL_GC_PROTECT(val_form);
+    /* Late-bound setf: (setf (foo a b) val) calls the (setf foo)
+     * function value-first: (%setf-foo val a b).  CLHS 5.1.1.1.1
+     * requires the PLACE subforms (a b) to be evaluated
+     * left-to-right BEFORE the value form.  That order is only
+     * OBSERVABLE when (a) a place subform has a side effect —
+     * compound non-quoted form — OR (b) val_form is compound and
+     * could modify a symbol that appears as an atom place subform.
+     * Take the fast path only when BOTH place subforms AND val_form
+     * are atoms or quoted constants (e.g. `(setf (acc obj) v)` where
+     * obj and v are both simple), avoiding a let*-per-setf-site
+     * compile cost that is heavy in large CLOS systems. */
+    {
+        int needs_order = 0;
+        CL_Obj w = cl_cdr(place);
+        while (!CL_NULL_P(w)) {
+            CL_Obj a = cl_car(w);
+            if (CL_CONS_P(a) && cl_car(a) != SYM_QUOTE) {
+                needs_order = 1;
+                break;
+            }
+            w = cl_cdr(w);
+        }
+        /* val_form compound: may have side effects visible through
+         * atom place subforms — require ordered evaluation. */
+        if (!needs_order &&
+            CL_CONS_P(val_form) && cl_car(val_form) != SYM_QUOTE) {
+            needs_order = 1;
+        }
+        if (!needs_order && local_p) {
+            /* (setf_fn val . place-args), through the local function */
+            CL_Obj call = cl_list_star3(setf_fn, val_form, cl_cdr(place));
+            compile_expr(c, call);
+            CL_GC_UNPROTECT(2);           /* place, val_form */
+            return;
+        }
+        if (!needs_order) {
+            /* Fast path: value first (place subforms side-effect-free). */
+            CL_Obj args = cl_cdr(place);
+            int nargs = 0;
+            int idx = cl_add_constant(c, setf_fn);
+            cl_emit(c, OP_FLOAD);
+            cl_emit_u16(c, (uint16_t)idx);
+            /* GC-protect args cursor — compile_expr can compact it. */
+            CL_GC_PROTECT(args);
+            compile_expr(c, val_form);  /* new-value FIRST */
+            nargs++;
+            while (!CL_NULL_P(args)) {
+                compile_expr(c, cl_car(args));
+                nargs++;
+                args = cl_cdr(args);
+            }
+            CL_GC_UNPROTECT(1);          /* args */
+            cl_emit_call(c, OP_CALL, (uint8_t)nargs);
+            CL_GC_UNPROTECT(2);          /* place, val_form */
+            return;
+        }
+    }
+    {
+        /* Ordered path: a place subform or val_form may have side
+         * effects (ansi subseq.order.3/.4).  Rewrite via let* temps
+         * to force place-then-value order, returning the stored value:
+         *   (let* ((#:t1 a) (#:t2 b) (#:v val))
+         *     (%setf-foo #:v #:t1 #:t2) #:v) */
+        CL_Obj args = cl_cdr(place);
+        CL_Obj gv;
+        CL_Obj bind_head = CL_NIL, bind_tail = CL_NIL;
+        CL_Obj temp_head = CL_NIL, temp_tail = CL_NIL;
+        CL_Obj vbind, call_form, let_form;
+        /* setf_fn is an interned symbol that must survive the many
+         * allocations below — protect it (and every cursor). */
+        CL_GC_PROTECT(setf_fn);
+        CL_GC_PROTECT(args);
+        gv = cl_gensym_with_name("V");
+        CL_GC_PROTECT(gv);
+        CL_GC_PROTECT(bind_head);
+        CL_GC_PROTECT(bind_tail);
+        CL_GC_PROTECT(temp_head);
+        CL_GC_PROTECT(temp_tail);
+        while (!CL_NULL_P(args)) {
+            CL_Obj a = cl_car(args);
+            CL_Obj gt, binding, cell;
+            /* a and gt are held across allocating cl_cons/gensym
+             * calls — protect them (compacting GC). */
+            CL_GC_PROTECT(a);
+            gt = cl_gensym_with_name("T");
+            CL_GC_PROTECT(gt);
+            binding = cl_cons(a, CL_NIL);
+            binding = cl_cons(gt, binding);   /* (#:t a) */
+            cell = cl_cons(binding, CL_NIL);
+            if (CL_NULL_P(bind_head)) bind_head = cell;
+            else ((CL_Cons *)CL_OBJ_TO_PTR(bind_tail))->cdr = cell;
+            bind_tail = cell;
+            cell = cl_cons(gt, CL_NIL);       /* temp ref */
+            if (CL_NULL_P(temp_head)) temp_head = cell;
+            else ((CL_Cons *)CL_OBJ_TO_PTR(temp_tail))->cdr = cell;
+            temp_tail = cell;
+            CL_GC_UNPROTECT(2);               /* gt, a */
+            args = cl_cdr(args);
+        }
+        /* append (#:v val) binding last */
+        vbind = cl_cons(val_form, CL_NIL);
+        vbind = cl_cons(gv, vbind);
+        vbind = cl_cons(vbind, CL_NIL);
+        if (CL_NULL_P(bind_head)) bind_head = vbind;
+        else ((CL_Cons *)CL_OBJ_TO_PTR(bind_tail))->cdr = vbind;
+        /* (setf_fn #:v #:t1 #:t2 ...) */
+        call_form = cl_cons(gv, temp_head);
+        call_form = cl_cons(setf_fn, call_form);
+        CL_GC_PROTECT(call_form);
+        /* (let* bindings call_form #:v) */
+        let_form = cl_cons(gv, CL_NIL);
+        let_form = cl_cons(call_form, let_form);
+        let_form = cl_cons(bind_head, let_form);
+        let_form = cl_cons(SYM_LETSTAR, let_form);
+        CL_GC_PROTECT(let_form);
+        compile_expr(c, let_form);
+        CL_GC_UNPROTECT(9);  /* setf_fn args gv bind_head bind_tail temp_head temp_tail call_form let_form */
+    }
+    CL_GC_UNPROTECT(2);  /* place, val_form */
 }
 
 static void compile_setf_place(CL_Compiler *c, CL_Obj place, CL_Obj val_form)
@@ -3689,6 +3824,23 @@ static void compile_setf_place(CL_Compiler *c, CL_Obj place, CL_Obj val_form)
         c->mv_state = CL_MV_STALE;
     } else if (CL_CONS_P(place)) {
         CL_Obj head = cl_car(place);
+
+        /* A lexical (flet (((setf foo) ...)) ...) writer is the innermost
+         * definition of (SETF FOO): it shadows every global one (setf
+         * expander, DEFSETF, struct slot, (setf foo) function). */
+        if (CL_SYMBOL_P(head)) {
+            CL_Obj local_fn;
+            CL_GC_PROTECT(place);
+            CL_GC_PROTECT(val_form);
+            local_fn = local_setf_fn_symbol(c, head);
+            CL_GC_UNPROTECT(2);
+            head = cl_car(place);
+            if (!CL_NULL_P(local_fn)) {
+                compile_setf_fn_call(c, local_fn, place, val_form, 1);
+                c->in_tail = saved_tail;
+                return;
+            }
+        }
 
         /* Per CLHS 5.1.2.9: if a setf expander exists for the head,
          * use it even if head is also a macro.  Only macro-expand if
@@ -4394,118 +4546,7 @@ static void compile_setf_place(CL_Compiler *c, CL_Obj place, CL_Obj val_form)
                  * (defun (setf name) ...) and (defgeneric (setf name) ...) /
                  * (defmethod (setf name) ...).  See resolve_setf_fn_symbol. */
                 CL_Obj setf_fn = resolve_setf_fn_symbol(head);
-                /* Late-bound setf: (setf (foo a b) val) calls the (setf foo)
-                 * function value-first: (%setf-foo val a b).  CLHS 5.1.1.1.1
-                 * requires the PLACE subforms (a b) to be evaluated
-                 * left-to-right BEFORE the value form.  That order is only
-                 * OBSERVABLE when (a) a place subform has a side effect —
-                 * compound non-quoted form — OR (b) val_form is compound and
-                 * could modify a symbol that appears as an atom place subform.
-                 * Take the fast path only when BOTH place subforms AND val_form
-                 * are atoms or quoted constants (e.g. `(setf (acc obj) v)` where
-                 * obj and v are both simple), avoiding a let*-per-setf-site
-                 * compile cost that is heavy in large CLOS systems. */
-                {
-                    int needs_order = 0;
-                    CL_Obj w = cl_cdr(place);
-                    while (!CL_NULL_P(w)) {
-                        CL_Obj a = cl_car(w);
-                        if (CL_CONS_P(a) && cl_car(a) != SYM_QUOTE) {
-                            needs_order = 1;
-                            break;
-                        }
-                        w = cl_cdr(w);
-                    }
-                    /* val_form compound: may have side effects visible through
-                     * atom place subforms — require ordered evaluation. */
-                    if (!needs_order &&
-                        CL_CONS_P(val_form) && cl_car(val_form) != SYM_QUOTE) {
-                        needs_order = 1;
-                    }
-                    if (!needs_order) {
-                        /* Fast path: value first (place subforms side-effect-free). */
-                        CL_Obj args = cl_cdr(place);
-                        int nargs = 0;
-                        int idx = cl_add_constant(c, setf_fn);
-                        cl_emit(c, OP_FLOAD);
-                        cl_emit_u16(c, (uint16_t)idx);
-                        /* GC-protect args cursor — compile_expr can compact it. */
-                        CL_GC_PROTECT(args);
-                        compile_expr(c, val_form);  /* new-value FIRST */
-                        nargs++;
-                        while (!CL_NULL_P(args)) {
-                            compile_expr(c, cl_car(args));
-                            nargs++;
-                            args = cl_cdr(args);
-                        }
-                        CL_GC_UNPROTECT(1);          /* args */
-                        cl_emit_call(c, OP_CALL, (uint8_t)nargs);
-                        CL_GC_UNPROTECT(2);           /* place, val_form */
-                        c->in_tail = saved_tail;
-                        return;
-                    }
-                }
-                {
-                    /* Ordered path: a place subform or val_form may have side
-                     * effects (ansi subseq.order.3/.4).  Rewrite via let* temps
-                     * to force place-then-value order, returning the stored value:
-                     *   (let* ((#:t1 a) (#:t2 b) (#:v val))
-                     *     (%setf-foo #:v #:t1 #:t2) #:v) */
-                    CL_Obj args = cl_cdr(place);
-                    CL_Obj gv;
-                    CL_Obj bind_head = CL_NIL, bind_tail = CL_NIL;
-                    CL_Obj temp_head = CL_NIL, temp_tail = CL_NIL;
-                    CL_Obj vbind, call_form, let_form;
-                    /* setf_fn is an interned symbol that must survive the many
-                     * allocations below — protect it (and every cursor). */
-                    CL_GC_PROTECT(setf_fn);
-                    CL_GC_PROTECT(args);
-                    gv = cl_gensym_with_name("V");
-                    CL_GC_PROTECT(gv);
-                    CL_GC_PROTECT(bind_head);
-                    CL_GC_PROTECT(bind_tail);
-                    CL_GC_PROTECT(temp_head);
-                    CL_GC_PROTECT(temp_tail);
-                    while (!CL_NULL_P(args)) {
-                        CL_Obj a = cl_car(args);
-                        CL_Obj gt, binding, cell;
-                        /* a and gt are held across allocating cl_cons/gensym
-                         * calls — protect them (compacting GC). */
-                        CL_GC_PROTECT(a);
-                        gt = cl_gensym_with_name("T");
-                        CL_GC_PROTECT(gt);
-                        binding = cl_cons(a, CL_NIL);
-                        binding = cl_cons(gt, binding);   /* (#:t a) */
-                        cell = cl_cons(binding, CL_NIL);
-                        if (CL_NULL_P(bind_head)) bind_head = cell;
-                        else ((CL_Cons *)CL_OBJ_TO_PTR(bind_tail))->cdr = cell;
-                        bind_tail = cell;
-                        cell = cl_cons(gt, CL_NIL);       /* temp ref */
-                        if (CL_NULL_P(temp_head)) temp_head = cell;
-                        else ((CL_Cons *)CL_OBJ_TO_PTR(temp_tail))->cdr = cell;
-                        temp_tail = cell;
-                        CL_GC_UNPROTECT(2);               /* gt, a */
-                        args = cl_cdr(args);
-                    }
-                    /* append (#:v val) binding last */
-                    vbind = cl_cons(val_form, CL_NIL);
-                    vbind = cl_cons(gv, vbind);
-                    vbind = cl_cons(vbind, CL_NIL);
-                    if (CL_NULL_P(bind_head)) bind_head = vbind;
-                    else ((CL_Cons *)CL_OBJ_TO_PTR(bind_tail))->cdr = vbind;
-                    /* (setf_fn #:v #:t1 #:t2 ...) */
-                    call_form = cl_cons(gv, temp_head);
-                    call_form = cl_cons(setf_fn, call_form);
-                    CL_GC_PROTECT(call_form);
-                    /* (let* bindings call_form #:v) */
-                    let_form = cl_cons(gv, CL_NIL);
-                    let_form = cl_cons(call_form, let_form);
-                    let_form = cl_cons(bind_head, let_form);
-                    let_form = cl_cons(SYM_LETSTAR, let_form);
-                    CL_GC_PROTECT(let_form);
-                    compile_expr(c, let_form);
-                    CL_GC_UNPROTECT(9);  /* setf_fn args gv bind_head bind_tail temp_head temp_tail call_form let_form */
-                }
+                compile_setf_fn_call(c, setf_fn, place, val_form, 0);
             }
         }
         CL_GC_UNPROTECT(2);                               /* place, val_form (protected ~line 2418) */
@@ -4551,6 +4592,19 @@ static void compile_setf(CL_Compiler *c, CL_Obj form)
 static void compile_function(CL_Compiler *c, CL_Obj form)
 {
     CL_Obj name = cl_car(cl_cdr(form));
+
+    /* #'(setf foo) with a FLET/LABELS (setf foo) in scope: a local function
+     * reference like any other, under its store symbol. */
+    if (CL_CONS_P(name) && cl_car(name) == SYM_SETF
+        && CL_CONS_P(cl_cdr(name))
+        && CL_SYMBOL_P(cl_car(cl_cdr(name)))
+        && CL_NULL_P(cl_cdr(cl_cdr(name)))) {
+        CL_Obj local_fn;
+        CL_GC_PROTECT(name);
+        local_fn = local_setf_fn_symbol(c, cl_car(cl_cdr(name)));
+        CL_GC_UNPROTECT(1);
+        if (!CL_NULL_P(local_fn)) name = local_fn;
+    }
 
     if (CL_CONS_P(name) && cl_car(name) == SYM_LAMBDA) {
         compile_lambda(c, name);

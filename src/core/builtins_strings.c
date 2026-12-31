@@ -297,14 +297,24 @@ static CL_Obj bi_make_symbol(CL_Obj *args, int n)
      * hash, so an uninterned symbol that is later IMPORTed / EXPORTed /
      * SHADOWING-IMPORTed into a package (CLHS 11.1.1.2.4 — a legal and
      * common thing to do with a MAKE-SYMBOL result) used to land in bucket
-     * 0 and be invisible to FIND-SYMBOL forever.  A wide-string name has
-     * no byte-based hash (package names are byte strings); it keeps the
-     * old behaviour. */
+     * 0 and be invisible to FIND-SYMBOL forever.  A wide string
+     * whose characters all fit a byte -- what MAKE-ARRAY and SUBSEQ of
+     * :element-type CHARACTER produce -- becomes a byte string first, as
+     * INTERN does: C code reads symbol names as bytes.  Only a name that
+     * would lose characters stays wide, without a byte-based hash. */
     if (CL_STRING_P(name)) {
         return cl_make_uninterned_symbol(name);
     }
     if (CL_ANY_STRING_P(name)) {
-        return cl_make_symbol(name);
+        uint32_t i, len = cl_string_length(name);
+        CL_Obj narrow;
+        for (i = 0; i < len; i++)
+            if (cl_string_char_at(name, i) > 0xFF)
+                return cl_make_symbol(name);
+        narrow = cl_make_string(NULL, len);
+        for (i = 0; i < len; i++)       /* args[0]: may have moved */
+            cl_string_set_char_at(narrow, i, cl_string_char_at(args[0], i));
+        return cl_make_uninterned_symbol(narrow);
     }
     /* Adjustable / fill-pointer / displaced character vectors: copy the
      * active portion (length = fill-pointer when present) into a fresh

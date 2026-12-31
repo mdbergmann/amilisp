@@ -205,7 +205,6 @@ typedef struct CL_Thread_s {
     /* ---- Reader state ---- */
     CL_Obj      rd_stream;
     int         rd_eof;
-    int         rd_suppress;   /* counter for nested #+/#- */
     int         rd_line;
     int         rd_last_eof;   /* EOF flag of the most recently completed
                                 * cl_read_from_stream — survives across

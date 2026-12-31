@@ -1,7 +1,7 @@
 /*
  * builtins_format.c — Advanced FORMAT directive implementation
  *
- * Supports: ~A ~S ~W ~D ~B ~O ~X ~C ~% ~& ~| ~~ ~R ~T ~* ~^ ~? ~(~) ~[~;~] ~{~}
+ * Supports: ~A ~S ~W ~D ~B ~O ~X ~C ~% ~& ~| ~~ ~R ~T ~* ~^ ~? ~/name/ ~(~) ~[~;~] ~{~}
  * With prefix parameters, colon/at-sign modifiers, padding, commas, sign.
  */
 
@@ -14,6 +14,7 @@
 #include "printer.h"
 #include "stream.h"
 #include "string_utils.h"
+#include "ascii_ctype.h"
 #include "float.h"
 #include "../platform/platform.h"
 #include <stdio.h>
@@ -31,6 +32,7 @@
 typedef struct {
     int32_t params[FMT_MAX_PARAMS];
     int     param_given[FMT_MAX_PARAMS];
+    int     param_char[FMT_MAX_PARAMS];  /* given as a character ('x, V) */
     int     n_params;
     int     colon;    /* : modifier */
     int     atsign;   /* @ modifier */
@@ -177,6 +179,7 @@ static void fmt_parse_directive(FmtCtx *ctx, FmtDirective *d)
     for (i = 0; i < FMT_MAX_PARAMS; i++) {
         d->params[i] = 0;
         d->param_given[i] = 0;
+        d->param_char[i] = 0;
     }
     d->n_params = 0;
     d->colon = 0;
@@ -218,6 +221,7 @@ static void fmt_parse_directive(FmtCtx *ctx, FmtDirective *d)
                 if (pi < FMT_MAX_PARAMS) {
                     d->params[pi] = (int32_t)(unsigned char)*p;
                     d->param_given[pi] = 1;
+                    d->param_char[pi] = 1;
                 }
                 pi++;
                 p++;
@@ -232,6 +236,7 @@ static void fmt_parse_directive(FmtCtx *ctx, FmtDirective *d)
                 } else if (CL_CHAR_P(arg)) {
                     d->params[pi] = CL_CHAR_VAL(arg);
                     d->param_given[pi] = 1;
+                    d->param_char[pi] = 1;
                 }
                 /* NIL arg = param not given */
             }
@@ -313,7 +318,12 @@ static const char *fmt_find_close(const char *p, char open, char close,
             /* Skip modifiers */
             while (*p == ':' || *p == '@') p++;
 
-            if (*p) {
+            if (*p == '/') {
+                /* ~/name/: the name is not control text */
+                p++;
+                while (*p && *p != '/') p++;
+                if (*p) p++;
+            } else if (*p) {
                 char dc = (*p >= 'a' && *p <= 'z') ? (*p - 32) : *p;
                 if (dc == open) {
                     depth++;
@@ -1451,6 +1461,88 @@ static void fmt_recursive(FmtCtx *ctx, FmtDirective *d)
 }
 
 /* ================================================================
+ * ~/name/ — call a user function (CLHS 22.3.5.4)
+ *
+ * NAME is upcased; up to its first ":" or "::" it is a package name, without
+ * one the symbol is looked up in COMMON-LISP-USER.  The function is called
+ * with the stream, the argument, the colon and at-sign flags, and the prefix
+ * parameters.
+ * ================================================================ */
+
+static CL_Obj fmt_user_function(const char *name, uint32_t len)
+{
+    char buf[256];
+    CL_Obj package = cl_package_cl_user, sym, fn;
+    uint32_t i, start = 0;
+    int status = 0;
+
+    if (len >= sizeof(buf))
+        cl_error(CL_ERR_GENERAL, "FORMAT ~/name/: the name is too long");
+    for (i = 0; i < len; i++)
+        buf[i] = (char)cl_ascii_toupper((unsigned char)name[i]);
+    buf[len] = '\0';
+    for (i = 0; i < len && buf[i] != ':'; i++) ;
+    if (i < len) {
+        package = cl_find_package(buf, i);
+        if (CL_NULL_P(package))
+            cl_error(CL_ERR_GENERAL, "FORMAT ~/%s/: package %.*s not found",
+                     buf, (int)i, buf);
+        start = i + 1;
+        if (buf[start] == ':') start++;
+    }
+    sym = cl_find_symbol_with_status(buf + start, len - start, package,
+                                     &status);
+    fn = (status == 0 || CL_NULL_P(sym))
+        ? CL_UNBOUND : ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->function;
+    if (fn == CL_UNBOUND || CL_NULL_P(fn))
+        cl_error(CL_ERR_UNDEFINED, "FORMAT ~/%s/: undefined function", buf);
+    return fn;
+}
+
+static void fmt_call_function(FmtCtx *ctx, FmtDirective *d)
+{
+    const char *name = ctx->pos;
+    const char *end = strchr(name, '/');
+    CL_Obj fn, saved_vec, *sd;
+    int i, base;
+    int n_params = d->n_params < FMT_MAX_PARAMS ? d->n_params : FMT_MAX_PARAMS;
+
+    if (!end)
+        cl_error(CL_ERR_GENERAL, "FORMAT: ~/ without a closing /");
+    ctx->pos = end + 1;
+    if (fmt_args_remaining(ctx) == 0)
+        cl_error(CL_ERR_ARGS, "FORMAT ~/%.*s/: no argument left",
+                 (int)(end - name), name);
+    fn = fmt_user_function(name, (uint32_t)(end - name));
+
+    /* The call reuses the VM stack ctx->args lives on: keep the arguments in
+     * a rooted vector meanwhile (see fmt_recursive). */
+    CL_GC_PROTECT(fn);
+    saved_vec = cl_make_vector((uint32_t)ctx->nargs);
+    CL_GC_PROTECT(saved_vec);
+    sd = cl_vector_data((CL_Vector *)CL_OBJ_TO_PTR(saved_vec));
+    for (i = 0; i < ctx->nargs; i++)
+        sd[i] = ctx->args[i];
+
+    base = cl_vm.sp;
+    cl_vm_push(ctx->stream);
+    cl_vm_push(sd[ctx->ai++]);
+    cl_vm_push(d->colon ? CL_T : CL_NIL);
+    cl_vm_push(d->atsign ? CL_T : CL_NIL);
+    for (i = 0; i < n_params; i++)
+        cl_vm_push(!d->param_given[i] ? CL_NIL
+                   : d->param_char[i] ? CL_MAKE_CHAR(d->params[i])
+                                      : CL_MAKE_FIXNUM(d->params[i]));
+    cl_vm_apply(fn, &cl_vm.stack[base], 4 + n_params);
+    cl_vm.sp = base;
+
+    sd = cl_vector_data((CL_Vector *)CL_OBJ_TO_PTR(saved_vec));
+    for (i = 0; i < ctx->nargs; i++)
+        ctx->args[i] = sd[i];
+    CL_GC_UNPROTECT(2);
+}
+
+/* ================================================================
  * ~mincol,colinc,minpad,padchar<...~>  — Justification (CLHS 22.3.6.2)
  *
  * The body is divided into segments by ~; separators. Each segment is
@@ -1544,8 +1636,8 @@ static void fmt_justify(FmtCtx *ctx, FmtDirective *d)
     }
 
     /* Compute the byte range of every segment within the format string.
-     * seps[i] points at the '~' of the i-th separator; the body ends two
-     * chars before body_end (the '~' of the closing '~>'). */
+     * seps[i] points at the '~' of the i-th separator; the body ends at the
+     * '~' of the closing directive. */
     total_segs = n_seps + 1;
     {
         const char *cur = body_start;
@@ -1555,7 +1647,10 @@ static void fmt_justify(FmtCtx *ctx, FmtDirective *d)
                 seg_ends[i] = seps[i];
                 cur = fmt_skip_separator(seps[i]);
             } else {
-                seg_ends[i] = body_end - 2;
+                /* Back over '>' and its modifiers (~:> ~:@>) to the '~'. */
+                const char *e = body_end - 1;
+                while (e[-1] == ':' || e[-1] == '@') e--;
+                seg_ends[i] = e - 1;
             }
         }
     }
@@ -1990,6 +2085,9 @@ static void fmt_dispatch(FmtCtx *ctx, FmtDirective *d)
         break;
     case '?':
         fmt_recursive(ctx, d);
+        break;
+    case '/':
+        fmt_call_function(ctx, d);
         break;
     case '<':
         fmt_justify(ctx, d);

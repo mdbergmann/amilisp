@@ -41,6 +41,7 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
 {
     CL_CompEnv *env = c->env;
     int saved_tail = c->in_tail;
+    int absorbed = 0;   /* a &rest or &key section took the remaining elements */
     c->in_tail = 0;
 
     /* NB: this walker must remain allocation-free in the required-parameter
@@ -78,12 +79,22 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
         }
 
         /* &aux var | (var [init]) ... — local let*-style bindings that take no
-         * list element and impose no arity constraint (CLHS 3.4.1).  Terminal:
+         * list element (CLHS 3.4.1).  Terminal:
          * nothing list-consuming may follow.  init is compiled BEFORE the var
          * is added to the env so it cannot resolve to its own (yet-unset) slot,
          * while earlier aux vars / params remain visible. */
         if (elem == SYM_AMP_AUX) {
             CL_Obj rest = cl_cdr(pattern);
+            if (!absorbed && c->optimize_settings.safety >= 1) {
+                /* The list must be exhausted, as at the end of a pattern
+                 * without &aux (see the "should signal" notes below). */
+                int ok_pos;
+                cl_emit(c, OP_LOAD);
+                cl_emit(c, (uint8_t)pos_slot);
+                ok_pos = cl_emit_jump(c, OP_JNIL);
+                emit_dbind_error(c, cl_dbind_too_many_sym);
+                cl_patch_jump(c, ok_pos);
+            }
             CL_GC_PROTECT(rest);
             /* CONS_P (not !NULL_P): a dotted tail after &aux is malformed
              * per CLHS 3.4.5 (the dotted abbreviation stands in the &rest
@@ -117,7 +128,7 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                          "which must precede &aux)",
                          CL_SYMBOL_P(rest) ? cl_symbol_name(rest) : "?");
             CL_GC_UNPROTECT(1);
-            goto done; /* aux is terminal — no arity check */
+            goto done; /* aux is terminal */
         }
 
         /* &rest / &body — bind remaining list to next var.  The var may be a
@@ -139,7 +150,9 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                 compile_destructure_pattern(c, tmp, rest_var);
                 CL_GC_UNPROTECT(1);
                 pattern = cl_cdr(cl_cdr(pattern)); /* skip &rest pattern */
-                if (!CL_NULL_P(pattern) && cl_car(pattern) == SYM_AMP_KEY)
+                absorbed = 1;
+                if (CL_CONS_P(pattern) && (cl_car(pattern) == SYM_AMP_KEY ||
+                                           cl_car(pattern) == SYM_AMP_AUX))
                     continue;
                 goto done;
             }
@@ -150,10 +163,12 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
             cl_emit(c, OP_STORE);
             cl_emit(c, (uint8_t)slot);
             cl_emit(c, OP_POP);
-            /* Skip to &key if present, otherwise done */
+            /* Go on with &key / &aux if present, otherwise done */
             pattern = cl_cdr(cl_cdr(pattern)); /* skip &rest var */
-            if (!CL_NULL_P(pattern) && cl_car(pattern) == SYM_AMP_KEY)
-                continue; /* let &key handler process it */
+            absorbed = 1;
+            if (CL_CONS_P(pattern) && (cl_car(pattern) == SYM_AMP_KEY ||
+                                       cl_car(pattern) == SYM_AMP_AUX))
+                continue; /* let that section's handler process it */
             goto done; /* &rest absorbs the remainder — no too-many check */
             }
         }
@@ -170,7 +185,7 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                 CL_Obj opt = cl_car(rest);
                 CL_Obj var;
                 CL_Obj default_val = CL_NIL;
-                int slot, skip_pos;
+                int slot, skip_pos, nested;
 
                 if (elem == SYM_AMP_KEY) {
                     /* &key after &optional: break to outer loop to process keys */
@@ -186,28 +201,11 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     goto optional_done;
                 }
                 if (elem == SYM_AMP_REST || elem == SYM_AMP_BODY) {
-                    /* &rest after &optional */
-                    CL_Obj rest_var = cl_car(cl_cdr(rest));
-                    CL_Obj after;
-                    slot = cl_env_add_local(env, rest_var);
-                    cl_emit(c, OP_LOAD);
-                    cl_emit(c, (uint8_t)pos_slot);
-                    cl_emit(c, OP_STORE);
-                    cl_emit(c, (uint8_t)slot);
-                    cl_emit(c, OP_POP);
+                    /* &rest after &optional: the outer loop binds it (a nested
+                     * pattern included) and a &key section that follows. */
+                    pattern = rest;  /* rest starts at &rest */
                     CL_GC_UNPROTECT(1);
-                    /* &key may follow &rest (e.g. (a &optional b &rest r &key k)).
-                     * The plain &rest handler above checks for this; the one
-                     * nested in &optional must too, or the &key vars are never
-                     * bound ("Unbound variable: K").  Hand off to the outer loop
-                     * with pattern pointing at &key, mirroring the &key-after-
-                     * &optional case above. */
-                    after = cl_cdr(cl_cdr(rest)); /* skip &rest, rest_var */
-                    if (!CL_NULL_P(after) && cl_car(after) == SYM_AMP_KEY) {
-                        pattern = after;
-                        goto optional_done;
-                    }
-                    goto done;
+                    goto optional_done;
                 }
 
                 CL_Obj supplied_p = CL_NIL;
@@ -224,7 +222,12 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     var = opt;
                 }
 
-                slot = cl_env_add_local(env, var);
+                /* The var may itself be a pattern, () included — (pattern
+                 * [init [supplied-p]]), CLHS 3.4.4: collect the element in a
+                 * temp and destructure that once it has its value. */
+                nested = CL_CONS_P(opt) && !CL_SYMBOL_P(var);
+                slot = nested ? alloc_temp_slot(env)
+                              : cl_env_add_local(env, var);
                 if (!CL_NULL_P(supplied_p))
                     supplied_slot = cl_env_add_local(env, supplied_p);
 
@@ -268,6 +271,9 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     }
                     cl_patch_jump(c, end_pos);
                 }
+                /* opt re-read: compiling the default can compact */
+                if (nested)
+                    compile_destructure_pattern(c, slot, cl_car(cl_car(rest)));
 
                 rest = cl_cdr(rest);
                 elem = CL_CONS_P(rest) ? cl_car(rest) : CL_NIL;
@@ -326,7 +332,7 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                 CL_Obj spec = cl_car(rest);
                 CL_Obj var, keyword_sym, default_val = CL_NIL;
                 CL_Obj supplied_p = CL_NIL;
-                int var_slot, supplied_slot = -1;
+                int var_slot, supplied_slot = -1, nested;
                 int found_pos, not_found_pos, done_pos;
                 const char *kw_name;
 
@@ -337,6 +343,7 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     rest = cl_cdr(rest);
                     continue;
                 }
+                if (spec == SYM_AMP_AUX) break;   /* the outer loop binds those */
 
                 /* Parse key spec: var | (var default) | (var default supplied-p) |
                    ((keyword var) default [supplied-p]).
@@ -369,7 +376,10 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     var = spec;
                 }
 
-                var_slot = cl_env_add_local(env, var);
+                /* ((keyword pattern) ...): as for &optional above */
+                nested = !CL_SYMBOL_P(var);
+                var_slot = nested ? alloc_temp_slot(env)
+                                  : cl_env_add_local(env, var);
                 if (!CL_NULL_P(supplied_p))
                     supplied_slot = cl_env_add_local(env, supplied_p);
 
@@ -456,10 +466,13 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                     }
                     cl_patch_jump(c, done_pos);
                 }
+                if (nested)   /* spec re-read: the default can compact */
+                    compile_destructure_pattern(c, var_slot,
+                        cl_car(cl_cdr(cl_car(cl_car(rest)))));
 
                 rest = cl_cdr(rest);
             }
-            if (!CL_NULL_P(rest)) {
+            if (!CL_NULL_P(rest) && !CL_CONS_P(rest)) {
                 /* Drop the roots before the longjmp: a GC root left behind
                  * by a compile-time cl_error corrupts the heap later (see
                  * the NB at the top of this function). */
@@ -500,7 +513,10 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
                 cl_emit_call(c, OP_CALL, 2);
                 cl_emit(c, OP_POP);
             }
+            absorbed = 1;
+            pattern = rest;   /* NIL, or at &aux */
             CL_GC_UNPROTECT(2);
+            if (CL_CONS_P(pattern)) continue;
             goto done;
         }
 
@@ -516,8 +532,9 @@ static void compile_destructure_pattern(CL_Compiler *c, int pos_slot,
             cl_patch_jump(c, ok_pos);
         }
 
-        if (CL_CONS_P(elem)) {
-            /* Nested pattern: extract sublist, recurse.
+        if (CL_CONS_P(elem) || CL_NULL_P(elem)) {
+            /* Nested pattern (() matches only the empty list): extract the
+             * sublist, recurse.
              * GC SAFETY: the recursion is NOT allocation-free — a nested
              * &optional/&key/&aux default compiles via compile_expr and can
              * compact.  Protect the `pattern` cursor across it (locally, not
@@ -640,6 +657,16 @@ void compile_destructuring_bind(CL_Compiler *c, CL_Obj form)
 }
 
 /* --- Block / Return --- */
+
+/* Land every local RETURN-FROM of BI here, joined with the arm that falls
+ * through (c->mv_state describes the result it stored). */
+static void close_block_exits(CL_Compiler *c, CL_BlockInfo *bi)
+{
+    int any_stale = bi->exit_stale_chain != CL_JUMP_CHAIN_END ||
+                    c->mv_state == CL_MV_STALE;
+    cl_mv_close_join(c, bi->exit_chain, bi->exit_stale_chain, any_stale,
+                     cl_mv_merge(c->mv_state, bi->mv_state));
+}
 
 /* The NLX-detection scanners below decide whether a BLOCK/TAGBODY must be
  * compiled with a non-local-exit frame (so a RETURN-FROM/GO from inside a
@@ -1485,11 +1512,11 @@ CL_Obj compile_block(CL_Compiler *c, CL_Obj form)
     /* Push block info (for compile-time lookup by return-from) */
     bi = &c->blocks[c->block_count++];
     bi->tag = tag;
-    bi->n_patches = 0;
+    bi->exit_chain = CL_JUMP_CHAIN_END;
     bi->uses_nlx = needs_nlx;
     bi->dyn_depth = c->special_depth;
     bi->mv_state = CL_MV_ONE;   /* identity; merged with each exit */
-    bi->exit_stale_mask = 0;
+    bi->exit_stale_chain = CL_JUMP_CHAIN_END;
 
     /* CRITICAL: push the BLOCK frame BEFORE compile_nontail_body so the
      * BLOCK postlude drains AFTER any PROGN_ITER frames the body
@@ -1651,9 +1678,7 @@ void emit_block_or_return_postlude(CL_Compiler *c, CL_TailFrame *tf)
          * (c->mv_state) or a local RETURN-FROM (merged into bi->mv_state).
          * Patch the exits here, giving the stale ones their own reset when
          * another arm can deliver several values. */
-        cl_mv_close_patch_join(c, bi->exit_patches, bi->n_patches,
-                               bi->exit_stale_mask,
-                               cl_mv_merge(c->mv_state, bi->mv_state));
+        close_block_exits(c, bi);
         cl_emit(c, OP_LOAD);
         cl_emit(c, (uint8_t)tf->result_slot);
         cl_env_clear_boxed(c->env, tf->saved_local_count);
@@ -1673,11 +1698,11 @@ void emit_block_or_return_postlude(CL_Compiler *c, CL_TailFrame *tf)
         cl_emit(c, OP_STORE);
         cl_emit(c, (uint8_t)bi->result_slot);
         cl_emit(c, OP_POP);
-        if (bi->n_patches < CL_MAX_BLOCK_PATCHES) {
-            if (c->mv_state == CL_MV_STALE)
-                bi->exit_stale_mask |= (uint32_t)1 << bi->n_patches;
-            bi->exit_patches[bi->n_patches++] = cl_emit_jump(c, OP_JMP);
-        }
+        if (c->mv_state == CL_MV_STALE)
+            bi->exit_stale_chain =
+                cl_emit_jump_chain(c, OP_JMP, bi->exit_stale_chain);
+        else
+            bi->exit_chain = cl_emit_jump_chain(c, OP_JMP, bi->exit_chain);
         break;
     }
     case CL_TAIL_RETURN_FROM_NLX:
@@ -1776,7 +1801,7 @@ void compile_tagbody(CL_Compiler *c, CL_Obj form)
             ti = &tb->tags[tb->n_tags++];
             ti->tag = item;
             ti->code_pos = -1;
-            ti->n_forward = 0;
+            ti->forward_chain = CL_JUMP_CHAIN_END;
         }
         cursor = cl_cdr(cursor);
     }
@@ -1798,11 +1823,9 @@ void compile_tagbody(CL_Compiler *c, CL_Obj form)
             if (is_tagbody_tag(item)) {
                 for (i = 0; i < tb->n_tags; i++) {
                     if (tb->tags[i].tag == item) {
-                        int j;
                         tb->tags[i].code_pos = c->code_pos;
-                        for (j = 0; j < tb->tags[i].n_forward; j++)
-                            cl_patch_jump(c, tb->tags[i].forward_patches[j]);
-                        tb->tags[i].n_forward = 0;
+                        cl_patch_jump_chain(c, tb->tags[i].forward_chain);
+                        tb->tags[i].forward_chain = CL_JUMP_CHAIN_END;
                         break;
                     }
                 }
@@ -1869,11 +1892,9 @@ void compile_tagbody(CL_Compiler *c, CL_Obj form)
             if (is_tagbody_tag(item)) {
                 for (i = 0; i < tb->n_tags; i++) {
                     if (tb->tags[i].tag == item) {
-                        int j;
                         tb->tags[i].code_pos = c->code_pos;
-                        for (j = 0; j < tb->tags[i].n_forward; j++)
-                            cl_patch_jump(c, tb->tags[i].forward_patches[j]);
-                        tb->tags[i].n_forward = 0;
+                        cl_patch_jump_chain(c, tb->tags[i].forward_chain);
+                        tb->tags[i].forward_chain = CL_JUMP_CHAIN_END;
                         break;
                     }
                 }
@@ -1924,8 +1945,8 @@ void compile_go(CL_Compiler *c, CL_Obj form)
                     cl_emit_loop_jump(c, OP_JMP, ti->code_pos);
                 } else {
                     /* Forward jump — patch later */
-                    if (ti->n_forward < CL_MAX_BLOCK_PATCHES)
-                        ti->forward_patches[ti->n_forward++] = cl_emit_jump(c, OP_JMP);
+                    ti->forward_chain =
+                        cl_emit_jump_chain(c, OP_JMP, ti->forward_chain);
                 }
                 return;
             }
@@ -2614,6 +2635,28 @@ void compile_local_inline_call(CL_Compiler *c, int fun_idx, CL_Obj args,
 
 /* --- Flet / Labels --- */
 
+/* The symbol a FLET/LABELS function NAME is registered under in the local
+ * function namespace: NAME itself, or for (SETF FOO) the store symbol that
+ * SETF of a (FOO ...) place and #'(SETF FOO) look up (local_setf_fn_symbol in
+ * compiler.c).  May intern, so it can compact. */
+static CL_Obj local_fun_env_name(CL_Obj name)
+{
+    if (CL_CONS_P(name) && cl_car(name) == SYM_SETF && CL_CONS_P(cl_cdr(name))
+        && CL_SYMBOL_P(cl_car(cl_cdr(name)))
+        && CL_NULL_P(cl_cdr(cl_cdr(name))))
+        return cl_setf_store_symbol(cl_car(cl_cdr(name)));
+    return name;
+}
+
+/* The name of the implicit BLOCK around that function's body: FOO for
+ * (SETF FOO) (CLHS FLET, "function block name").  Does not allocate. */
+static CL_Obj local_fun_block_name(CL_Obj name)
+{
+    if (CL_CONS_P(name) && cl_car(name) == SYM_SETF && CL_CONS_P(cl_cdr(name)))
+        return cl_car(cl_cdr(name));
+    return name;
+}
+
 CL_Obj compile_flet(CL_Compiler *c, CL_Obj form)
 {
     /* (flet ((name (params) body...) ...) body...)
@@ -2688,7 +2731,7 @@ CL_Obj compile_flet(CL_Compiler *c, CL_Obj form)
              * that precede its use; a nested cl_cons(lambda_list, cl_cons(..))
              * may read lambda_list before the inner cons moves it. */
             {
-                CL_Obj block_form = cl_cons(fname, fbody);
+                CL_Obj block_form = cl_cons(local_fun_block_name(fname), fbody);
                 CL_Obj lambda_list;
                 block_form = cl_cons(SYM_BLOCK, block_form);
                 lambda_form = cl_cons(block_form, CL_NIL);
@@ -2731,6 +2774,7 @@ CL_Obj compile_flet(CL_Compiler *c, CL_Obj form)
             fname = cl_car(cl_car(b));
             /* -1 (overflow past CL_MAX_LOCAL_FUNS) left silent on purpose;
              * see the matching note in compile_labels. */
+            fname = local_fun_env_name(fname);
             cl_env_add_local_fun(env, fname, slot);
 
             b = cl_cdr(b);
@@ -2803,6 +2847,7 @@ CL_Obj compile_labels(CL_Compiler *c, CL_Obj form)
     {
         CL_Obj b = bindings;
         int n = 0;
+        CL_GC_PROTECT(b);
         while (!CL_NULL_P(b)) {
             CL_Obj binding = cl_car(b);
             CL_Obj fname = cl_car(binding);
@@ -2835,11 +2880,13 @@ CL_Obj compile_labels(CL_Compiler *c, CL_Obj form)
              * harmless unless actually referenced — a reference to an unbound
              * one falls through to a global FLOAD and surfaces cleanly as
              * "Undefined function" at runtime rather than corrupting state. */
+            fname = local_fun_env_name(fname);   /* may intern: b is rooted */
             cl_env_add_local_fun(env, fname, slot);
 
             n++;
             b = cl_cdr(b);
         }
+        CL_GC_UNPROTECT(1);  /* b */
 
         /* Box all slots so closures capture by reference */
         {
@@ -2904,7 +2951,7 @@ CL_Obj compile_labels(CL_Compiler *c, CL_Obj form)
              * GC SAFETY: same sequenced-cons + re-derive shape as compile_flet
              * — see the comment there. */
             {
-                CL_Obj block_form = cl_cons(fname, fbody);
+                CL_Obj block_form = cl_cons(local_fun_block_name(fname), fbody);
                 CL_Obj lambda_list;
                 block_form = cl_cons(SYM_BLOCK, block_form);
                 lambda_form = cl_cons(block_form, CL_NIL);
@@ -2999,12 +3046,12 @@ static int push_loop_nil_block(CL_Compiler *c, CL_BlockInfo **bi_out)
                  "consider raising CL_MAX_BLOCKS", CL_MAX_BLOCKS);
     bi = &c->blocks[c->block_count++];
     bi->tag = CL_NIL;
-    bi->n_patches = 0;
+    bi->exit_chain = CL_JUMP_CHAIN_END;
     bi->result_slot = result_slot;
     bi->uses_nlx = 0;
     bi->dyn_depth = c->special_depth;
     bi->mv_state = CL_MV_ONE;   /* identity; merged with each exit */
-    bi->exit_stale_mask = 0;
+    bi->exit_stale_chain = CL_JUMP_CHAIN_END;
     *bi_out = bi;
     return result_slot;
 }
@@ -3019,9 +3066,7 @@ static void emit_loop_epilogue(CL_Compiler *c, CL_BlockInfo *bi,
     /* c->mv_state still describes the result form stored into the slot
      * (STORE/POP/JMP/LOAD run no Lisp); join it with the RETURN exits,
      * normalizing the stale ones if another arm is multi-valued. */
-    cl_mv_close_patch_join(c, bi->exit_patches, bi->n_patches,
-                           bi->exit_stale_mask,
-                           cl_mv_merge(c->mv_state, bi->mv_state));
+    close_block_exits(c, bi);
     cl_emit(c, OP_LOAD);
     cl_emit(c, (uint8_t)result_slot);
     cl_env_clear_boxed(env, saved_local_count);
@@ -3972,6 +4017,10 @@ void cl_macrolet_install_expanders(CL_CompEnv *env, CL_Obj bindings)
                 }
                 lambda_list = cl_cons(whole_var, lambda_list);
             }
+
+            /* Patterns the rewrite below cannot express (same as defmacro) */
+            if (defmacro_needs_full_destructuring(lambda_list))
+                defmacro_full_destructuring(&lambda_list, &mbody);
 
             /* Transform destructuring lambda lists (same as defmacro) */
             if (defmacro_needs_destructuring(lambda_list)) {

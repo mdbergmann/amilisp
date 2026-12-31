@@ -39,29 +39,25 @@ static int cl_strcasecmp(const char *a, const char *b)
 /* Reader state now lives in CL_Thread.  Local macros redirect old names. */
 #define reader_stream  (CT->rd_stream)
 #define eof_seen       (CT->rd_eof)
-#define rd_suppress_depth (CT->rd_suppress)
 #define reader_line    (CT->rd_line)
 #define rd_uninterned  (CT->rd_uninterned)
 #define rd_labels      (CT->rd_labels)
 #define rd_label_backrefs (CT->rd_label_backrefs)
 /* cl_current_source_file and cl_current_file_id are macros from thread.h */
 
-/* Reader suppression (CLHS 2.4.8.17, 23.2).  Two independent sources:
+/* Reader suppression (CLHS 2.4.8.17, 23.2): *READ-SUPPRESS* is true.  Read
+ * and friends then still parse their input but construct no object, intern no
+ * symbol, and signal no error of type reader-error; the primary value is NIL.
+ * skip_form binds it around the false branch of a #+/#- conditional, as the
+ * standard says -- a reader macro written in Lisp has no other way to know
+ * that its form is being skipped.
  *
- *   rd_suppress_depth — internal counter, bumped while skipping the false
- *                       branch of a #+/#- feature conditional.
- *   *READ-SUPPRESS*   — the user-visible CL variable.  When true, read and
- *                       friends still parse their input but construct no
- *                       object, intern no symbol, and signal no error of
- *                       type reader-error; the primary value is NIL.
- *
- * Suppression is active when either holds.  Every call site is a cold path
+ * Every call site is a cold path
  * (dispatch macros, error branches, end-of-token) — never per character — so
  * the dynamic lookup costs nothing in the common case.
  */
 static int read_suppress_active(void)
 {
-    if (CT->rd_suppress) return 1;
     if (CL_NULL_P(SYM_READ_SUPPRESS)) return 0;  /* before symbol init */
     return !CL_NULL_P(cl_symbol_value(SYM_READ_SUPPRESS));
 }
@@ -156,10 +152,13 @@ static int is_delimiter(int ch)
         uint8_t syn = rt->syntax[ch];
         return syn == CL_CHAR_WHITESPACE || syn == CL_CHAR_TERM_MACRO;
     }
-    return 0;
+    /* Beyond the table everything is a constituent unless the user made it
+     * a macro character. */
+    return cl_readtable_syntax(cl_readtable_current(), ch) == CL_CHAR_TERM_MACRO;
 }
 
 /* Forward declarations */
+static CL_Obj read_expr_from(int ch);
 static CL_Obj read_expr(void);
 static CL_Obj read_list(void);
 
@@ -252,7 +251,8 @@ static int eval_feature_expr(CL_Obj expr)
 }
 
 /* Skip (read and discard) a single form from the reader.
- * Increments read_suppress so that errors (unknown packages, etc.) are suppressed.
+ * Binds *READ-SUPPRESS* so that errors (unknown packages, etc.) are suppressed;
+ * a binding, so a non-local exit out of a reader macro undoes it.
  *
  * read_expr() returns CL_READER_SKIP (rather than a real datum) when it reads a
  * false #+/#- conditional, which yields no object.  A skipped datum may itself
@@ -264,9 +264,10 @@ static int eval_feature_expr(CL_Obj expr)
 static void skip_form(void)
 {
     CL_Obj r;
-    rd_suppress_depth++;
+    int mark = cl_dyn_top;
+    cl_dynbind_c(SYM_READ_SUPPRESS, CL_T);
     do { r = read_expr(); } while (r == CL_READER_SKIP && !eof_seen);
-    rd_suppress_depth--;
+    cl_dynbind_restore_to(mark);
 }
 
 /* Read a number in the given radix (2, 8, 16, or arbitrary via #nR).
@@ -462,7 +463,10 @@ static CL_Obj read_labeled_object(int n)
     rd_labels = cl_cons(cell, rd_labels);
 
     backrefs_before = rd_label_backrefs;
-    obj = read_expr();
+    /* A comment or a (values) reader macro yields no object: label what
+     * follows, never the sentinel (GC would take it for a heap offset). */
+    do { obj = read_expr(); } while (obj == CL_READER_SKIP && !eof_seen);
+    if (obj == CL_READER_SKIP) obj = CL_NIL;
     CL_GC_PROTECT(obj);
 
     /* Rebind label to the real object and, if the object referred back to the
@@ -505,7 +509,7 @@ static CL_Obj read_label_reference(int n)
  * Returns the float object, or CL_NIL if not a valid float token.
  *
  * Recognized forms (input already uppercased by reader):
- *   1.0  .5  1.            — decimal point
+ *   1.0  .5                — decimal point ("1." is an integer)
  *   1E3  1.5E-2            — E exponent (default = single-float)
  *   1.0F0  1.5F-2          — F exponent (single-float)
  *   1.0S0  1.5S-2          — S exponent (short = single-float)
@@ -598,6 +602,8 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
     int is_number = 1;
     int has_digit = 0;
     int has_escape = 0;  /* Set if | or \ escaping was used */
+    int colon_pos = -1;  /* First package marker: an UNESCAPED colon */
+    int double_colon = 0;
     int i;
     CL_Readtable *rt = cl_readtable_current();
 
@@ -606,8 +612,13 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
         if (prefix_len > 255)
             cl_reader_error(CL_ERR_PARSE,
                 "Token prefix longer than 255 characters (symbol limit)");
-        for (p = 0; p < prefix_len; p++)
+        for (p = 0; p < prefix_len; p++) {
+            if (prefix[p] == ':') {
+                if (colon_pos < 0) colon_pos = len;
+                else if (len == colon_pos + 1) double_colon = 1;
+            }
             buf[len++] = (char)cl_ascii_toupper((unsigned char)prefix[p]);
+        }
     }
 
     /* Token cap: 255 characters.  Exceeding it must be a reader error —
@@ -660,6 +671,10 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
             break;
         }
         ATOM_CAP_CHECK();
+        if (ch == ':') {
+            if (colon_pos < 0) colon_pos = len;
+            else if (len == colon_pos + 1) double_colon = 1;
+        }
         buf[len++] = (char)cl_ascii_toupper(ch);
     }
 #undef ATOM_CAP_CHECK
@@ -700,6 +715,11 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
             is_number = 0;
             break;
         }
+    }
+    /* A trailing dot makes it a decimal integer, not a float (CLHS 2.3.1). */
+    if (!is_number && has_digit && i == len - 1 && buf[i] == '.') {
+        buf[--len] = '\0';
+        is_number = 1;
     }
     if (is_number && has_digit) {
         int neg = 0;
@@ -804,23 +824,12 @@ check_keyword:
     if (read_suppress) return CL_NIL;
 
     /* Check for keyword */
-    if (buf[0] == ':') {
+    if (colon_pos == 0) {
         return cl_intern_keyword(buf + 1, (uint32_t)(len - 1));
     }
 
     /* Check for package-qualified symbol (pkg:sym or pkg::sym) */
     {
-        int colon_pos = -1;
-        int double_colon = 0;
-        for (i = 0; i < len; i++) {
-            if (buf[i] == ':') {
-                colon_pos = i;
-                if (i + 1 < len && buf[i + 1] == ':') {
-                    double_colon = 1;
-                }
-                break;
-            }
-        }
         if (colon_pos > 0) {
             char pkg_name[256];
             char sym_name[256];
@@ -828,7 +837,8 @@ check_keyword:
             int sym_start = double_colon ? colon_pos + 2 : colon_pos + 1;
             int sym_len = len - sym_start;
 
-            if (sym_len <= 0) {
+            /* pkg::|| names the symbol with the empty name. */
+            if (sym_len <= 0 && !has_escape) {
                 if (read_suppress) return CL_NIL;
                 cl_reader_error(CL_ERR_PARSE, "Missing symbol name after package qualifier");
             }
@@ -890,12 +900,9 @@ check_keyword:
         }
     }
 
-    /* Check for NIL */
-    if (len == 3 && buf[0] == 'N' && buf[1] == 'I' && buf[2] == 'L') {
-        return CL_NIL;
-    }
-
-    /* Regular symbol */
+    /* Regular symbol.  NIL needs no case of its own: interning it yields the
+     * NIL constant wherever CL:NIL is accessible, and the package's own
+     * symbol where it is not. */
     return cl_intern(buf, (uint32_t)len);
 }
 
@@ -1159,10 +1166,30 @@ static CL_NOINLINE CL_Obj read_bit_vector(void)
     return bvobj;
 }
 
+/* Call a user-installed reader macro function.  One that returns no values
+ * has read nothing (CLHS 2.2, 2.4.4: the way a comment macro is written), and
+ * the reader goes on with the next object. */
+static CL_Obj call_reader_macro(CL_Obj fn, CL_Obj *args, int n)
+{
+    CL_Obj r = cl_vm_apply(fn, args, n);
+    if (cl_mv_count == 0) {
+        cl_mv_count = 1;
+        return CL_READER_SKIP;
+    }
+    return r;
+}
+
 /* Read a single expression */
 static CL_Obj read_expr(void)
 {
-    int ch;
+    return read_expr_from(-1);
+}
+
+/* Read a single expression.  ch is -1, or a standard macro character that has
+ * already been consumed and whose BUILT-IN meaning is wanted no matter what
+ * the current readtable says (cl_read_standard_macro_from_stream). */
+static CL_Obj read_expr_from(int ch)
+{
     CL_Obj obj;
 
     /* The reader recurses once per nesting level, consuming both C stack
@@ -1171,23 +1198,28 @@ static CL_Obj read_expr(void)
      * ceiling).  Fail with a clean, actionable error instead. */
     cl_check_recursion_guards("read");
 
-    skip_whitespace();
-    if (eof_seen) return CL_NIL;
+    if (ch < 0) {
+        CL_Readtable *rt;
+        uint8_t syn;
 
-    ch = read_char();
-    if (ch < 0) { eof_seen = 1; return CL_NIL; }
+        skip_whitespace();
+        if (eof_seen) return CL_NIL;
 
-    /* Check readtable for user-defined macro function */
-    if (ch >= 0 && ch < CL_RT_CHARS) {
-        CL_Readtable *rt = cl_readtable_current();
-        uint8_t syn = rt->syntax[ch];
-        if ((syn == CL_CHAR_TERM_MACRO || syn == CL_CHAR_NONTERM_MACRO) &&
-            !CL_NULL_P(rt->macro_fn[ch])) {
-            /* User-defined macro: call (fn stream char) */
-            CL_Obj args[2];
-            args[0] = reader_stream;
-            args[1] = CL_MAKE_CHAR(ch);
-            return cl_vm_apply(rt->macro_fn[ch], args, 2);
+        ch = read_char();
+        if (ch < 0) { eof_seen = 1; return CL_NIL; }
+
+        /* Check readtable for user-defined macro function */
+        rt = cl_readtable_current();
+        syn = cl_readtable_syntax(rt, ch);
+        if (syn == CL_CHAR_TERM_MACRO || syn == CL_CHAR_NONTERM_MACRO) {
+            CL_Obj fn = cl_readtable_macro_fn(rt, ch);
+            if (!CL_NULL_P(fn)) {
+                /* User-defined macro: call (fn stream char) */
+                CL_Obj args[2];
+                args[0] = reader_stream;
+                args[1] = CL_MAKE_CHAR(ch);
+                return call_reader_macro(fn, args, 2);
+            }
         }
     }
 
@@ -1228,15 +1260,15 @@ static CL_Obj read_expr(void)
         int sub_ch = read_char();
 
         /* Check readtable for user-defined dispatch sub-character */
-        if (sub_ch >= 0 && sub_ch < CL_RT_CHARS) {
-            CL_Readtable *rt = cl_readtable_current();
-            if (!CL_NULL_P(rt->dispatch_fn[sub_ch])) {
+        {
+            CL_Obj fn = cl_readtable_dispatch_fn(cl_readtable_current(), sub_ch);
+            if (!CL_NULL_P(fn)) {
                 /* User dispatch macro: call (fn stream sub-char nil) */
                 CL_Obj args[3];
                 args[0] = reader_stream;
                 args[1] = CL_MAKE_CHAR(sub_ch);
                 args[2] = CL_NIL; /* no numeric arg */
-                return cl_vm_apply(rt->dispatch_fn[sub_ch], args, 3);
+                return call_reader_macro(fn, args, 3);
             }
         }
 
@@ -1459,12 +1491,19 @@ static CL_Obj read_expr(void)
             CL_Obj saved_pkg = cl_current_package;
             CL_Obj feat_expr;
             int present;
+            int mark = cl_dyn_top;
             /* GC SAFETY: read_expr allocates and can compact — without a
              * root the restore below writes a stale package offset into the
              * cl_current_package global (the *PACKAGE*-clobber class). */
             CL_GC_PROTECT(saved_pkg);
             cl_current_package = cl_package_keyword;
-            feat_expr = read_expr();
+            /* Inside a skipped form the feature expression still counts: it
+             * decides whether a form follows (#+no #+yes a b reads as B). */
+            if (read_suppress) cl_dynbind_c(SYM_READ_SUPPRESS, CL_NIL);
+            do { feat_expr = read_expr(); }
+            while (feat_expr == CL_READER_SKIP && !eof_seen);
+            if (feat_expr == CL_READER_SKIP) feat_expr = CL_NIL;
+            cl_dynbind_restore_to(mark);
             cl_current_package = saved_pkg;
             CL_GC_UNPROTECT(1);
             present = eval_feature_expr(feat_expr);
@@ -1821,14 +1860,15 @@ static CL_Obj read_expr(void)
                      * sub-character (set-dispatch-macro-character): call
                      * (fn stream sub-char num-arg) with the infix integer.
                      * e.g. ironclad's #32@(...) array reader. */
-                    if (ch >= 0 && ch < CL_RT_CHARS) {
-                        CL_Readtable *rt = cl_readtable_current();
-                        if (!CL_NULL_P(rt->dispatch_fn[ch])) {
+                    {
+                        CL_Obj fn = cl_readtable_dispatch_fn(
+                            cl_readtable_current(), ch);
+                        if (!CL_NULL_P(fn)) {
                             CL_Obj args[3];
                             args[0] = reader_stream;
                             args[1] = CL_MAKE_CHAR(ch);
                             args[2] = CL_MAKE_FIXNUM(num_val);
-                            return cl_vm_apply(rt->dispatch_fn[ch], args, 3);
+                            return call_reader_macro(fn, args, 3);
                         }
                     }
                     cl_reader_error(CL_ERR_PARSE, "Invalid radix prefix #%d%c", num_val, ch);
@@ -1952,6 +1992,61 @@ CL_Obj cl_read_from_stream(CL_Obj stream)
     rd_label_backrefs = saved_backrefs;
     CL_GC_UNPROTECT(4); /* stream, saved_labels, saved_uninterned, saved_stream */
     if (suppressed) return CL_NIL;
+    return result;
+}
+
+CL_Obj cl_read_standard_macro_from_stream(CL_Obj stream, int ch)
+{
+    CL_Obj saved_stream     = reader_stream;
+    int    saved_eof        = eof_seen;
+    int    saved_line       = reader_line;
+    CL_Obj saved_uninterned = rd_uninterned;
+    CL_Obj saved_labels     = rd_labels;
+    int    saved_backrefs   = rd_label_backrefs;
+    /* Called from a macro function in the middle of a READ on this very
+     * stream -- the normal case -- this is a part of that READ: its #n=
+     * labels, #: symbols and line count go on.  Otherwise it is a read of its
+     * own, with its own state. */
+    int    nested           = (saved_stream == stream);
+    CL_Obj result;
+
+    if (!nested) {
+        CL_Stream *st = (CL_Stream *)CL_OBJ_TO_PTR(stream);
+        reader_stream = stream;
+        reader_line = st->line ? (int)st->line : 1;
+        rd_uninterned = CL_NIL;
+        rd_labels = CL_NIL;
+        rd_label_backrefs = 0;
+    }
+    eof_seen = 0;
+
+    CL_GC_PROTECT(stream);
+    CL_GC_PROTECT(saved_stream);
+    CL_GC_PROTECT(saved_uninterned);
+    CL_GC_PROTECT(saved_labels);
+    if (ch == ';') {
+        int c;
+        do { c = read_char(); } while (c >= 0 && c != '\n');
+        result = CL_READER_SKIP;
+    } else {
+        result = read_expr_from(ch);
+    }
+    if (!nested) {
+        ((CL_Stream *)CL_OBJ_TO_PTR(stream))->line = (uint32_t)reader_line;
+        reader_stream = saved_stream;
+        reader_line = saved_line;
+        eof_seen = saved_eof;
+        rd_uninterned = saved_uninterned;
+        rd_labels = saved_labels;
+        rd_label_backrefs = saved_backrefs;
+    }
+    CL_GC_UNPROTECT(4);
+
+    cl_mv_count = 1;
+    if (result == CL_READER_SKIP) {
+        cl_mv_count = 0;
+        return CL_NIL;
+    }
     return result;
 }
 

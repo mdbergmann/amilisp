@@ -35,6 +35,9 @@ typedef struct {
     uint8_t  syntax[CL_RT_CHARS];      /* Syntax type per char */
     CL_Obj   macro_fn[CL_RT_CHARS];    /* Reader macro closure or CL_NIL (= built-in) */
     CL_Obj   dispatch_fn[CL_RT_CHARS]; /* Sub-dispatch fn for dispatch macro chars */
+    CL_Obj   high;                     /* Entries for chars >= CL_RT_CHARS (see
+                                        * cl_readtable_set_macro); NIL when the
+                                        * readtable has none, the usual case */
     uint8_t  case_mode;                 /* CL_RT_CASE_UPCASE etc. */
 } CL_Readtable;
 
@@ -52,6 +55,18 @@ CL_Readtable *cl_readtable_get(int idx);
 
 /* Get the currently active readtable (from *READTABLE* symbol value) */
 CL_Readtable *cl_readtable_current(void);
+
+/* Per-character access that covers every character code: the arrays below
+ * CL_RT_CHARS, the `high` list above.  A char without an entry is a
+ * constituent with no functions. */
+uint8_t cl_readtable_syntax(const CL_Readtable *rt, int ch);
+CL_Obj  cl_readtable_macro_fn(const CL_Readtable *rt, int ch);
+CL_Obj  cl_readtable_dispatch_fn(const CL_Readtable *rt, int sub_ch);
+
+/* Set a char's syntax type and macro function / a sub-char's dispatch
+ * function in pool slot idx.  May allocate (chars >= CL_RT_CHARS). */
+void cl_readtable_set_macro(int idx, int ch, uint8_t syntax, CL_Obj fn);
+void cl_readtable_set_dispatch(int idx, int sub_ch, CL_Obj fn);
 
 /* Copy readtable. If 'to' == -1, allocate a new slot. Returns slot index, or -1 on failure. */
 int cl_readtable_copy(int from, int to);

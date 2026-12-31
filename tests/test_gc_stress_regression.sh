@@ -3942,12 +3942,39 @@ cat > "$WORK/tier4-b7b.lisp" <<'EOF'
 (let ((ht (make-hash-table :test 'equalp)))
   (setf (gethash (vector 1 (list 2) "x") ht) :deep)
   (format t "T4B7B-EQV:~a~%" (gethash (vector 1 (list 2) "x") ht)))
+;; EQUALP number keys: value-hashed across types, found after every rehash.
+(let ((ht (make-hash-table :test 'equalp)) (ok t))
+  (dotimes (i 20)
+    (setf (gethash (/ (+ i (expt 2 40)) 8) ht) i
+          (gethash (list i 1/2) ht) i))
+  (dotimes (i 20)
+    (list i i)
+    (unless (and (eql (gethash (float (/ (+ i (expt 2 40)) 8) 1d0) ht) i)
+                 (eql (gethash (list (float i 1.0) 0.5d0) ht) i))
+      (setf ok nil)))
+  (format t "T4B7B-NUM:~a ~a~%" ok (hash-table-count ht)))
+;; Pathnames, character vectors and tables as keys.
+(let ((eq (make-hash-table :test 'equal)) (ep (make-hash-table :test 'equalp)) (ok t))
+  (flet ((name (i) (format nil "f~A" i))
+         (table (i) (let ((h (make-hash-table))) (setf (gethash i h) (list i)) h)))
+    (dotimes (i 12)
+      (setf (gethash (make-pathname :directory '(:relative "d") :name (name i)) eq) i
+            (gethash (name i) ep) i
+            (gethash (table i) ep) i))
+    (dotimes (i 12)
+      (unless (and (eql i (gethash (make-pathname :directory (list :relative "d") :name (name i)) eq))
+                   (eql i (gethash (coerce (string-upcase (name i)) 'simple-vector) ep))
+                   (eql i (gethash (table i) ep)))
+        (setf ok nil))))
+  (format t "T4B7B-KEYS:~a ~a ~a~%" ok (hash-table-count eq) (hash-table-count ep)))
 (format t "T4B7B-DONE~%")
 EOF
 out=$(run_stress "$WORK/tier4-b7b.lisp")
 check_contains "B7b wide-string EQUAL keys content-hashed" "T4B7B-W:T 40" "$out"
 check_contains "B7b bit-vector EQUAL keys content-hashed" "T4B7B-BV:T" "$out"
 check_contains "B7b EQUALP vector keys content-hashed" "T4B7B-EQV:DEEP" "$out"
+check_contains "B7b EQUALP number keys hashed by value" "T4B7B-NUM:T 40" "$out"
+check_contains "B7b pathname, char-vector and table keys" "T4B7B-KEYS:T 12 24" "$out"
 check_contains "tier-4 batch 7b cases run to completion" "T4B7B-DONE" "$out"
 check_absent   "no corruption in tier-4 batch 7b cases" \
   "corrupted pointer\|not of type\|Guru\|SIGSEGV\|badmark" "$out"
@@ -6711,6 +6738,163 @@ out=$(run_stress "$WORK/byvalue.lisp")
 check_contains "by-value parameters survive a sliding collection" "BYVALUE-DONE" "$out"
 check_absent   "no stale by-value parameter (MERGE, DELETE, synonym stream)" \
     "BYVALUE-BAD\|BADMARK\|ERROR" "$out"
+
+# --- FLET/LABELS (setf foo) and &optional/&key/() patterns: both rewrite
+# source while compiling, with cursors held across interning and consing.
+cat > "$WORK/localsetf.lisp" <<'EOF'
+(defmacro chk (name want form)
+  `(let ((got (handler-case (eval ',form) (error (e) (princ-to-string e)))))
+     (unless (equal got ',want)
+       (format t "LOCALSETF-BAD ~A: ~S~%" ,name got))))
+(defun (setf local-setf-probe) (v x) (setf (car x) (list :global v)) v)
+(defmacro pat-mac-1 (a &optional ((() &body b) '(()))) `'(,a ,b))
+(defmacro pat-mac-2 ((a &key ((:s s) :d)) (() &body n) ((&optional o) &body l) &optional ((() &body c) '(()))) "doc" `'(,a ,s ,n ,o ,l ,c))
+(defmacro pat-mac-3 (&whole w a &key ((:k (x y)) '(1 2)) &environment e) `'(,(car w) ,a ,x ,y ,(if e t nil)))
+(chk "flet" (5)
+  (let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo c) 5) c)))
+(chk "value" 5
+  (let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo c) 5))))
+(chk "function reference" (5)
+  (let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (funcall #'(setf foo) 5 c) c)))
+(chk "labels, recursive" (0 0 0)
+  (let ((c (list 1 2 3))) (labels (((setf foo) (v x) (when x (setf (car x) v (foo (cdr x)) v)) v)) (setf (foo c) 0) c)))
+(chk "from a closure" (7)
+  (let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (funcall (lambda () (setf (foo c) 7))) c)))
+(chk "block name" (:EARLY NIL)
+  (flet (((setf foo) (v x) (when v (return-from foo :early)) x)) (list (setf (foo 1) t) (funcall #'(setf foo) nil nil))))
+(chk "place before value" (:PLACE :VALUE)
+  (let ((l nil) (c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo (progn (push :place l) c)) (progn (push :value l) 1))) (reverse l)))
+(chk "incf" (6)
+  (let ((c (list 5))) (flet ((foo (x) (car x)) ((setf foo) (v x) (setf (car x) v))) (incf (foo c)) c)))
+(chk "push" ((9 1))
+  (let ((c (list (list 1)))) (flet ((foo (x) (car x)) ((setf foo) (v x) (setf (car x) v))) (push 9 (foo c)) c)))
+(chk "shadows the global one, in scope only" ((:GLOBAL 1) 2 (:GLOBAL 3))
+  (let ((a (list 0)) (b (list 0)) (d (list 0))) (setf (local-setf-probe a) 1) (flet (((setf local-setf-probe) (v x) (setf (car x) v))) (setf (local-setf-probe b) 2)) (setf (local-setf-probe d) 3) (list (car a) (car b) (car d))))
+(chk "flet body calls the outer one" ((:GLOBAL 4))
+  (let ((a (list 0))) (flet (((setf local-setf-probe) (v x) (setf (local-setf-probe x) v))) (setf (local-setf-probe a) 4)) a))
+(chk "optional () pattern, default" (1 NIL)
+  (destructuring-bind (a &optional ((() &rest b) '(()))) '(1) (list a b)))
+(chk "optional () pattern, given" (1 (2 3))
+  (destructuring-bind (a &optional ((() &rest b) '(()))) '(1 (() 2 3)) (list a b)))
+(chk "optional pattern, default" (1 9 8 NIL)
+  (destructuring-bind (a &optional ((x y) '(9 8) p)) '(1) (list a x y p)))
+(chk "optional pattern, given" (1 5 6 T 7)
+  (destructuring-bind (a &optional ((x y) '(9 8) p) z) '(1 (5 6) 7) (list a x y p z)))
+(chk "key pattern, given" (5 6 T)
+  (destructuring-bind (&key ((:k (x y)) '(1 2) p)) '(:k (5 6)) (list x y p)))
+(chk "key pattern, default" (1 2 NIL)
+  (destructuring-bind (&key ((:k (x y)) '(1 2) p)) '() (list x y p)))
+(chk "optional then rest pattern" (1 2 3)
+  (destructuring-bind (a &optional b &rest (c)) '(1 2 3) (list a b c)))
+(chk "optional, rest, key" (1 2 (:K 3) 3)
+  (destructuring-bind (a &optional b &rest r &key k) '(1 2 :k 3) (list a b r k)))
+(chk "required ()" 1
+  (destructuring-bind (a ()) '(1 nil) a))
+(chk "required () rejects a non-empty list" :ERR
+  (handler-case (destructuring-bind (a ()) '(1 (2)) a) (error () :err)))
+(chk "macro optional () pattern, default" (1 NIL)
+  (pat-mac-1 1))
+(chk "macro optional () pattern, given" (1 (2 3))
+  (pat-mac-1 1 (() 2 3)))
+(chk "eclector fixup-case shape" (1 :D (N) O (L) NIL)
+  (pat-mac-2 (1) (() n) ((o) l)))
+(chk "eclector fixup-case shape, all given" (1 2 (N) NIL (L) (C))
+  (pat-mac-2 (1 :s 2) (() n) (() l) (() c)))
+(chk "macro key pattern with &whole and &environment" (PAT-MAC-3 0 3 4)
+  (butlast (pat-mac-3 0 :k (3 4))))
+(chk "macrolet optional () pattern" (1 (2))
+  (macrolet ((m (a &optional ((() &body b) '(()))) `'(,a ,b))) (m 1 (() 2))))
+(chk "macro docstring kept" "doc"
+  (documentation 'pat-mac-2 'function))
+(chk "macro too many arguments" :ERR
+  (handler-case (macroexpand '(pat-mac-1 1 (()) 3)) (error () :err)))
+(format t "LOCALSETF-DONE~%")
+EOF
+out=$(run_stress "$WORK/localsetf.lisp")
+check_contains "local (setf foo) functions and nested patterns compile under stress" "LOCALSETF-DONE" "$out"
+check_absent   "no wrong local-setf / pattern result" \
+    "LOCALSETF-BAD\|BADMARK\|ERROR" "$out"
+
+# --- Reader macros (2026-12-31): the list behind chars above 127, the standard
+# macro functions, skipped forms -- all allocate and call back into Lisp.
+cat > "$WORK/readmac.lisp" <<'EOF'
+(defmacro ck (name want form)
+  `(let ((got (handler-case ,form (error (e) (princ-to-string e)))))
+     (unless (equal got ,want)
+       (format t "READMAC-BAD ~A: ~S~%" ,name got))))
+(defmacro rm-with (&body b) `(let ((*readtable* (copy-readtable nil))) ,@b))
+(defvar *rm-hi* (code-char 163)) ; one byte in every build's strings
+(defun rm-read (fmt &rest a) (read-from-string (apply #'format nil fmt a)))
+(defun rm-std (c str) (with-input-from-string (s str) (list (multiple-value-list (funcall (get-macro-character c) s c)) (read s nil :eof))))
+(defvar *rm-file* (if (find :amigaos *features*) "T:fpos.lisp" (concatenate 'string (ext:getenv "READMAC_DIR") "/fpos.lisp")))
+(defvar *rm-seen* nil)
+(defun rm-fpos (s c) (declare (ignore c)) (let* ((a (file-position s)) (k (peek-char nil s)) (b (file-position s))) (read-char s) (push (list a k b (file-position s) (file-length s)) *rm-seen*) t))
+(defun rm-rewind (s c) (declare (ignore c)) (let ((p (file-position s))) (read-char s) (let ((r (list (file-position s p) (char= (read-char s) #\y) (file-position s 100000)))) (push r *rm-seen*)) t))
+(with-open-file (o *rm-file* :direction :output :if-exists :supersede) (format o ";ab~%$x~%!y~%"))
+(defmacro rm-src (&body b) `(rm-with (set-macro-character #\$ 'rm-fpos) (set-macro-character #\! 'rm-rewind) (setf *rm-seen* nil) ,@b (reverse *rm-seen*)))
+(defun rm-chars (s) (make-array (length s) :element-type 'character :initial-contents s))
+(defun rm-fill (s) (make-array (length s) :element-type 'character :initial-contents s :fill-pointer t))
+(defun rm-pkg (s) (if (eq (find-package s) (find-package "CL")) "CL" :no))
+(ck "hi set" '(t nil t) (rm-with (let ((f (lambda (s c) (list c (read s t nil t))))) (list (set-macro-character *rm-hi* f) (get-macro-character *rm-hi* nil) (eq f (get-macro-character *rm-hi*))))))
+(ck "hi read" (list 1 (list *rm-hi* 'x) 2) (rm-with (set-macro-character *rm-hi* (lambda (s c) (list c (read s t nil t)))) (rm-read "(1 ~Ax 2)" *rm-hi*)))
+(ck "hi terminating" (list 'a (list *rm-hi* 'b)) (rm-with (set-macro-character *rm-hi* (lambda (s c) (list c (read s t nil t)))) (rm-read "(a~Ab)" *rm-hi*)))
+(ck "hi non-term" '(1 t) (rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :m) t) (list (length (rm-read "(a~Ab)" *rm-hi*)) (nth-value 1 (get-macro-character *rm-hi*)))))
+(ck "hi copy isolated" '(:one :two nil) (rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (let ((r2 (copy-readtable))) (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :two) nil r2) (list (rm-read "~A" *rm-hi*) (let ((*readtable* r2)) (rm-read "~A" *rm-hi*)) (get-macro-character *rm-hi* (copy-readtable nil))))))
+(ck "hi reset" '(nil t) (rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (set-syntax-from-char *rm-hi* #\a) (list (get-macro-character *rm-hi*) (symbolp (rm-read "~A" *rm-hi*)))))
+(ck "hi from" t (rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (set-syntax-from-char #\$ *rm-hi* *readtable* *readtable*) (eq :one (rm-read "$"))))
+(ck "hi dispatch" '((nil a) (7 b)) (rm-with (set-dispatch-macro-character #\# *rm-hi* (lambda (s c n) (declare (ignore c)) (list n (read s t nil t)))) (list (rm-read "#~Aa" *rm-hi*) (rm-read "#7~Ab" *rm-hi*))))
+(ck "std all" nil (remove-if (lambda (c) (functionp (get-macro-character c))) (coerce "()';\"`,#" 'list)))
+(ck "std distinct" 8 (length (remove-duplicates (map 'list #'get-macro-character "()';\"`,#"))))
+(ck "std nonterm" '(#\#) (remove-if-not (lambda (c) (nth-value 1 (get-macro-character c))) (coerce "()';\"`,#" 'list)))
+(ck "std (" '(((1 (2) x)) z) (rm-std #\( "1 (2) x) z"))
+(ck "std '" '(('a) z) (rm-std #\' "a z"))
+(ck "std ;" '(nil z) (rm-std #\; (format nil "foo ( ~%z")))
+(ck "std # void" '(nil z) (rm-std #\# "+(or) y z"))
+(ck "std )" :err (handler-case (rm-std #\) "") (error () :err)))
+(ck "std bq" '(1 5 6 7) (let ((x 5) (y '(6 7))) (declare (special x y)) (eval (car (car (rm-std #\` "(1 ,x ,@y)"))))))
+(ck "std ( eof" :err (handler-case (rm-std #\( "1 2") (error () :err)))
+(ck "std not stream" :type (handler-case (funcall (get-macro-character #\() 5 #\() (type-error () :type)))
+(ck "brackets" '(a (1 2) b) (rm-with (set-macro-character #\] (get-macro-character #\))) (set-macro-character #\[ (lambda (s c) (declare (ignore c)) (read-delimited-list #\] s t))) (rm-read "(a [1 2] b)")))
+(ck "alias quote" '(quote q) (rm-with (set-macro-character #\! (get-macro-character #\')) (rm-read "!q")))
+(ck "alias comment" '(1 2) (rm-with (set-macro-character #\! (get-macro-character #\;)) (rm-read "(1 !x )~%2)")))
+(ck "wrap (" '(:p (1 (:p (2)))) (rm-with (let ((o (get-macro-character #\())) (set-macro-character #\( (lambda (s c) (list :p (funcall o s c)))) (rm-read "(1 (2))"))))
+(ck "restore #" '(t #\a) (rm-with (set-macro-character #\# (get-macro-character #\#) t) (list (null (get-dispatch-macro-character #\# #\!)) (rm-read "#\\a"))))
+(ck "wrap labels" t (rm-with (let ((o (get-macro-character #\())) (set-macro-character #\( (lambda (s c) (funcall o s c))) (let ((r (rm-read "(#1=(a) #1# #:g #:g)"))) (and (eq (first r) (second r)) (eq (third r) (fourth r)))))))
+(ck "void" '(1 2) (rm-with (set-macro-character #\! (lambda (s c) (declare (ignore c)) (read-char s) (values))) (rm-read "(1 !x 2 !y)")))
+(ck "void dotted/quote" '((1 . 2) 'q) (rm-with (set-macro-character #\! (lambda (s c) (declare (ignore c)) (read-char s) (values))) (list (rm-read "(1 . !x 2)") (rm-read "'!x q"))))
+(ck "void dispatch" '(1 2) (rm-with (set-dispatch-macro-character #\# #\; (lambda (s c n) (declare (ignore c n)) (read s t nil t) (values))) (rm-read "(1 #;(x y) 2)")))
+(ck "nil value kept" '(1 nil 2) (rm-with (set-macro-character #\! (lambda (s c) (declare (ignore s c)) nil)) (rm-read "(1 ! 2)")))
+(ck "fpos load" '((5 #\x 5 6 10) (t t nil)) (rm-src (load *rm-file*)))
+(ck "fpos compile-file" '((5 #\x 5 6 10) (t t nil)) (rm-src (compile-file *rm-file*)))
+(ck "skip binds *read-suppress*" '((1 2) (t nil)) (let ((seen nil)) (rm-with (set-macro-character #\! (lambda (s c) (declare (ignore c)) (push *read-suppress* seen) (read s t nil t))) (list (list 1 (rm-read "#+(or) !x !2")) (reverse seen)))))
+(ck "error in skipped macro" '(:err (a b)) (rm-with (set-macro-character #\! (lambda (s c) (declare (ignore s c)) (error "x"))) (list (handler-case (rm-read "(#+(or) !x)") (error () :err)) (rm-read "(a b)"))))
+(ck "nested feature" '((b) (b) (a b) (b) (c)) (list (rm-read "(#+(or) #+(and) a b)") (rm-read "(#+(or) #-(or) a b)") (rm-read "(#+(and) #+(and) a b)") (rm-read "(#+(or) #+(or) z a b)") (rm-read "(#+(or) #+(and) (a #+(or) b) c)")))
+(ck "nil = standard readtable" '(nil t :upcase) (rm-with (setf (readtable-case *readtable*) :preserve) (set-macro-character #\! (lambda (s c) (declare (ignore s c)) 1)) (list (get-macro-character #\! nil) (null (get-macro-character #\! (copy-readtable nil))) (readtable-case (copy-readtable nil)))))
+(ck "adjust" '("abcxx" "ab" "aXX" t) (list (adjust-array (rm-chars "abc") 5 :initial-element #\x) (adjust-array "abc" 2) (adjust-array (rm-chars "a") '(3) :initial-element #\X) (let* ((s (rm-chars "abcdefghij")) (r (adjust-array s 20))) (setf (aref r 19) #\z) (and (= 20 (length r)) (stringp r) (string= s r :end2 10) (= 10 (length s))))))
+(ck "adjust errs" '(:e :e :e) (list (handler-case (adjust-array "a" 2 :initial-element 5) (type-error () :e)) (handler-case (adjust-array "a" 2 :fill-pointer 1) (error () :e)) (handler-case (adjust-array "a" -1) (type-error () :e))))
+(ck "names" t (let ((cl (find-package "CL"))) (and (eq cl (find-package (rm-chars "CL"))) (eq cl (find-package (rm-fill "CL"))) (null (find-package (rm-chars "NO-SUCH"))) (eq 'car (find-symbol (rm-chars "CAR") (rm-chars "CL"))) (eq 'car (find-symbol (rm-fill "CAR") cl)) (eq 'car (intern "CAR" (rm-chars "CL"))) (null (find-package #\Q)))))
+(ck "make/rename" '("WPA" "WPB" nil) (let ((p (make-package (rm-chars "WPA") :use nil))) (list (package-name p) (package-name (rename-package p (rm-chars "WPB"))) (progn (delete-package (rm-chars "WPB")) (find-package "WPB")))))
+(ck "make-symbol" '("CL" t "ab") (list (rm-pkg (make-symbol (rm-chars "CL"))) (string= (rm-chars "ab") (make-symbol (rm-chars "ab"))) (symbol-name (make-symbol (rm-chars "ab")))))
+(ck "std # vector" '(1 2) (coerce (first (first (rm-std #\# "(1 2) z"))) 'list))
+(ck "loop while before for" '((3 2 1) (1 2 3)) (list (let ((l (list 1 2 3)) (r nil)) (loop while l for c = (progn (assert l) (car l)) do (push c r) (setf l (cdr l))) r) (loop for i from 0 while (< i 3) for x = (aref (vector 1 2 3) i) collect x)))
+(ck "loop until before for" '((0 1) (1 2)) (loop for i from 0 until (= i 2) for x in (list 1 2 3) collect (list i x)))
+(ck "loop while after do" '((1 2) 3) (let ((k 0)) (list (loop for i from 1 do (incf k) while (< i 3) collect i) k)))
+(ck "file position after peek" '(1 #\a 1 t #\;) (with-open-file (s *rm-file*) (read-char s) (list (file-position s) (peek-char nil s) (file-position s) (file-position s 0) (read-char s))))
+(format t "READMAC-DONE~%")
+EOF
+READMAC_DIR="$WORK"; export READMAC_DIR
+out=$(run_stress "$WORK/readmac.lisp")
+check_contains "reader macro functions survive compaction" "READMAC-DONE" "$out"
+check_absent   "no wrong reader-macro result" \
+    "READMAC-BAD\|BADMARK\|ERROR" "$out"
+
+# --- The language-gap cases (tests/amiga/language-gaps.lisp) ---
+# Symbol printing, &AUX and block exits in the compiler, SUBTYPEP on bignum
+# ranges (allocates since 2026-12), EQUALP / EQUAL keys that have to be found
+# again after every object has moved.
+out=$(run_stress "$(dirname "$0")/amiga/language-gaps.lisp")
+check_contains "language gaps under compaction" "^GAPS-DONE 0 failures" "$out"
+check_absent   "no wrong language-gap result" "GAP-BAD\|BADMARK\|ERROR" "$out"
 
 echo ""
 echo "$passed passed, $failed failed, $total total"

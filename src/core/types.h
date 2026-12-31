@@ -308,6 +308,8 @@ typedef struct {
 #define CL_SYM_TRACED   0x04
 #define CL_SYM_EXPORTED 0x08  /* hint: SOME package exports this symbol */
 #define CL_SYM_CONSTANT 0x10
+#define CL_SYM_STRUCTURE 0x80 /* names a DEFSTRUCT type, not a CLOS class: EQUALP
+                               * descends its instances (CLHS EQUALP) */
 #define CL_SYM_LISTED   0x20  /* transient: bulk-export pass dedup marker */
 /* Exact: the symbol is on its HOME package's exported_symbols list.  Lets
  * the reader's pkg:sym lookup and use-list inheritance answer "is this
@@ -666,6 +668,14 @@ typedef struct {
 } CL_Struct;
 
 #define CL_STRUCT_P(obj) (CL_HEAP_P(obj) && CL_HDR_TYPE(CL_OBJ_TO_PTR(obj)) == TYPE_STRUCT)
+
+/* A CL_STRUCT_P object made by DEFSTRUCT rather than an instance of a
+ * standard class, which has the same representation. */
+#define CL_STRUCTURE_OBJECT_P(obj) \
+    (CL_STRUCT_P(obj) && \
+     CL_SYMBOL_P(((CL_Struct *)CL_OBJ_TO_PTR(obj))->type_desc) && \
+     (((CL_Symbol *)CL_OBJ_TO_PTR( \
+         ((CL_Struct *)CL_OBJ_TO_PTR(obj))->type_desc))->flags & CL_SYM_STRUCTURE))
 
 /* --- Bignum (arbitrary-precision integer) --- */
 

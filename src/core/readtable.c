@@ -83,6 +83,96 @@ CL_Readtable *cl_readtable_current(void)
     return &cl_readtable_pool[1]; /* fallback */
 }
 
+/* --- Characters >= CL_RT_CHARS ---
+ *
+ * `high` is a list of entries (key syntax . fn).  The key is the character
+ * object for a macro character and the fixnum code for a dispatch sub-char,
+ * so one list serves both.  A list is never modified once it is stored: a
+ * setter builds a new one, which is why COPY-READTABLE may share it and a
+ * reader on another thread may walk it without the lock. */
+static CL_Obj high_entry(const CL_Readtable *rt, CL_Obj key)
+{
+    CL_Obj l;
+    for (l = rt->high; !CL_NULL_P(l); l = cl_cdr(l)) {
+        CL_Obj e = cl_car(l);
+        if (cl_car(e) == key) return cl_cdr(e);
+    }
+    return CL_NIL;
+}
+
+static void high_set(int idx, CL_Obj key, uint8_t syntax, CL_Obj fn)
+{
+    CL_Obj l = cl_readtable_pool[idx].high;
+    CL_Obj out = CL_NIL;
+
+    CL_GC_PROTECT(l);
+    CL_GC_PROTECT(out);
+    CL_GC_PROTECT(fn);
+    if (syntax != CL_CHAR_CONSTITUENT || !CL_NULL_P(fn)) {
+        CL_Obj e = cl_cons(CL_MAKE_FIXNUM(syntax), fn);
+        e = cl_cons(key, e);
+        out = cl_cons(e, CL_NIL);
+    }
+    for (; !CL_NULL_P(l); l = cl_cdr(l)) {
+        if (cl_car(cl_car(l)) != key)
+            out = cl_cons(cl_car(l), out);
+    }
+    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
+    cl_readtable_pool[idx].high = out;
+    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
+    CL_GC_UNPROTECT(3);
+}
+
+uint8_t cl_readtable_syntax(const CL_Readtable *rt, int ch)
+{
+    CL_Obj e;
+    if (ch < 0) return CL_CHAR_CONSTITUENT;
+    if (ch < CL_RT_CHARS) return rt->syntax[ch];
+    if (CL_NULL_P(rt->high)) return CL_CHAR_CONSTITUENT;
+    e = high_entry(rt, CL_MAKE_CHAR(ch));
+    return CL_NULL_P(e) ? CL_CHAR_CONSTITUENT
+                        : (uint8_t)CL_FIXNUM_VAL(cl_car(e));
+}
+
+CL_Obj cl_readtable_macro_fn(const CL_Readtable *rt, int ch)
+{
+    if (ch < 0) return CL_NIL;
+    if (ch < CL_RT_CHARS) return rt->macro_fn[ch];
+    if (CL_NULL_P(rt->high)) return CL_NIL;
+    return cl_cdr(high_entry(rt, CL_MAKE_CHAR(ch)));
+}
+
+CL_Obj cl_readtable_dispatch_fn(const CL_Readtable *rt, int sub_ch)
+{
+    if (sub_ch < 0) return CL_NIL;
+    if (sub_ch < CL_RT_CHARS) return rt->dispatch_fn[sub_ch];
+    if (CL_NULL_P(rt->high)) return CL_NIL;
+    return cl_cdr(high_entry(rt, CL_MAKE_FIXNUM(sub_ch)));
+}
+
+void cl_readtable_set_macro(int idx, int ch, uint8_t syntax, CL_Obj fn)
+{
+    if (ch >= CL_RT_CHARS) {
+        high_set(idx, CL_MAKE_CHAR(ch), syntax, fn);
+        return;
+    }
+    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
+    cl_readtable_pool[idx].syntax[ch] = syntax;
+    cl_readtable_pool[idx].macro_fn[ch] = fn;
+    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
+}
+
+void cl_readtable_set_dispatch(int idx, int sub_ch, CL_Obj fn)
+{
+    if (sub_ch >= CL_RT_CHARS) {
+        high_set(idx, CL_MAKE_FIXNUM(sub_ch), CL_CHAR_CONSTITUENT, fn);
+        return;
+    }
+    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
+    cl_readtable_pool[idx].dispatch_fn[sub_ch] = fn;
+    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
+}
+
 int cl_readtable_copy(int from, int to)
 {
     if (from < 0 || from >= CL_RT_POOL_SIZE)

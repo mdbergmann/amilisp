@@ -2307,10 +2307,14 @@ CL_Obj bi_adjust_array(CL_Obj *args, int n)
     int is_bytevec = CL_BYTE_VECTOR_P(args[0]);
     int is_bitvec = CL_BIT_VECTOR_P(args[0]);
 
-    if (!is_bytevec && !is_bitvec && !CL_VECTOR_P(args[0]))
+    /* A simple string; one with a fill pointer or :adjustable is a CL_Vector
+     * and takes the general path. */
+    int is_string = CL_ANY_STRING_P(args[0]) && !CL_VECTOR_P(args[0]);
+
+    if (!is_bytevec && !is_bitvec && !is_string && !CL_VECTOR_P(args[0]))
         cl_error(CL_ERR_TYPE, "ADJUST-ARRAY: not an array");
     old_vec = NULL;
-    if (!is_bytevec && !is_bitvec) {
+    if (!is_bytevec && !is_bitvec && !is_string) {
         old_vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]);
         if (old_vec->rank > 1)
             cl_error(CL_ERR_GENERAL, "ADJUST-ARRAY: multi-dimensional arrays not yet supported");
@@ -2359,6 +2363,39 @@ CL_Obj bi_adjust_array(CL_Obj *args, int n)
                 has_fp = 1;
             }
         }
+    }
+
+    /* Simple string: not adjustable, so the result is a fresh string (CLHS:
+     * "an array that is not actually adjustable" is copied).  Growth is filled
+     * from :initial-element, else NUL as MAKE-STRING does. */
+    if (is_string) {
+        CL_Obj ns;
+        int fill = 0;
+
+        if (has_fp)
+            cl_error(CL_ERR_TYPE,
+                     "ADJUST-ARRAY: :fill-pointer given, but the string has "
+                     "no fill pointer");
+        if (has_ie) {
+            if (!CL_CHAR_P(initial_element))
+                cl_error(CL_ERR_TYPE,
+                         "ADJUST-ARRAY: :initial-element for a string must be "
+                         "a character");
+            fill = (int)CL_CHAR_VAL(initial_element);
+        }
+        old_len = cl_string_length(args[0]);
+#ifdef CL_WIDE_STRINGS
+        if (CL_WIDE_STRING_P(args[0]) || (fill > 0xFF && new_len > old_len))
+            ns = cl_make_wide_string(NULL, new_len);
+        else
+#endif
+            ns = cl_make_string(NULL, new_len);
+        copy_len = old_len < new_len ? old_len : new_len;
+        for (i = 0; i < copy_len; i++)
+            cl_string_set_char_at(ns, i, cl_string_char_at(args[0], i));
+        for (; i < new_len; i++)
+            cl_string_set_char_at(ns, i, fill);
+        return ns;
     }
 
     /* Bit vector: an adjustable one is adjusted in place, a non-adjustable

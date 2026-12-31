@@ -304,7 +304,7 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
                 test_mp_heap_locks \
                 test_mt_print_stress test_load_keywords test_load_rebind \
                 test_dev_commands test_dev_tcp test_userinit test_compile_file_package \
-                test_compile_file_stderr test_fasl_cache_dir test_fasl_struct_deps test_fasl_literal_identity test_make_load_form \
+                test_compile_file_stderr test_fasl_cache_dir test_fasl_struct_deps test_fasl_literal_identity test_make_load_form test_language_gaps \
                 test_struct_slot_access test_defconstant_fasl test_peephole_diff \
                 test_tier4_phase1 test_tier4_phase2 test_tier4_phase3 test_local_inline \
                 test_scan_opcodes test_runtime_forms test_compiler_buffers test_room_percent \
@@ -391,13 +391,9 @@ test-jit-eager:
 # compacting GC before every allocation) and runs the GC-stress regression
 # suite against it.  Kept out of the fast tier because it needs a separate,
 # slow build; run it after touching GC, the FASL reader/writer, the compiler,
-# or any C builtin that holds CL_Obj values across allocating calls.  Its
-# last leg is the Clamacs editor's own test suite under stress (since
-# 2026-10-15): the largest Lisp program the runtime compiles, every file of
-# it compiled under a compaction at every allocation -- the corpus that
-# found the pre-scan GC bug of 2026-09-17.  It is AmiLisp's gate, not the
-# editor's (clamacs commits never wait for it), and is skipped with a NOTE
-# when the submodule is not checked out.
+# or any C builtin that holds CL_Obj values across allocating calls.
+# The Clamacs suite is not part of it (it took hours); the submodule's own
+# `make test-lisp-gc-stress` runs that against this binary.
 GC_STRESS_BUILDDIR = build/host-gcstress$(GC_DIR_SUFFIX)
 test-gc-stress:
 	@$(MAKE) --no-print-directory host \
@@ -457,12 +453,6 @@ endif
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_defvar_init_once_fasl.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_dev_tcp (AMILISP_GC_STRESS=1, forced compaction: the TCP dev port's frames, server, client, REPL leg and the two builtins under it) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_dev_tcp.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
-	@echo "--- clamacs test suite (AMILISP_GC_STRESS=1, forced compaction: the editor's lisp/ compiled and run under stress) ---"
-	@if [ -x clamacs/tests/run-lisp-tests.sh ]; then \
-		$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 clamacs/tests/run-lisp-tests.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE); \
-	else \
-		echo "NOTE: clamacs submodule not checked out -- its suite SKIPPED"; \
-	fi
 
 # `make test-memleak` builds a DEBUG_MEM_TRACK binary — every platform_alloc
 # tagged with its call site — and asserts that a run ends with ZERO off-heap

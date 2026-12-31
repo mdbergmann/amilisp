@@ -712,6 +712,7 @@ void gc_visit_shared_roots(gc_slot_fn visit)
         for (rt = 0; rt < CL_RT_POOL_SIZE; rt++) {
             if (!(cl_readtable_alloc_mask & (1u << rt)))
                 continue;
+            visit(&cl_readtable_pool[rt].high);
             for (ch = 0; ch < CL_RT_CHARS; ch++) {
                 visit(&cl_readtable_pool[rt].macro_fn[ch]);
                 visit(&cl_readtable_pool[rt].dispatch_fn[ch]);

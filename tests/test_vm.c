@@ -3382,6 +3382,148 @@ TEST(eval_eval_when_body)
         "(progn (eval-when (:execute) (defvar *ew-test* 0) (setq *ew-test* 42)) *ew-test*)"), 42);
 }
 
+/* CLHS FLET/LABELS: a local function may be named (SETF FOO).  SETF of a
+ * (FOO ...) place and #'(SETF FOO) must find it (Eclector's reader/init.lisp
+ * got "Undefined function: %SETF-...::FOO"). */
+TEST(eval_local_setf_function)
+{
+    eval_print(
+        "(defun (setf local-setf-probe) (v x) (setf (car x) (list :global v)) v)");
+    /* flet */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo c) 5) c))"),
+        "(5)");
+    /* value */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo c) 5)))"),
+        "5");
+    /* function reference */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (funcall #'(setf foo) 5 c) c))"),
+        "(5)");
+    /* labels, recursive */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 1 2 3))) (labels (((setf foo) (v x) (when x (setf (car x) v (foo (cdr x)) v)) v)) (setf (foo c) 0) c))"),
+        "(0 0 0)");
+    /* from a closure */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (funcall (lambda () (setf (foo c) 7))) c))"),
+        "(7)");
+    /* block name */
+    ASSERT_STR_EQ(eval_print(
+        "(flet (((setf foo) (v x) (when v (return-from foo :early)) x)) (list (setf (foo 1) t) (funcall #'(setf foo) nil nil)))"),
+        "(:EARLY NIL)");
+    /* place before value */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((l nil) (c (list 1))) (flet (((setf foo) (v x) (setf (car x) v))) (setf (foo (progn (push :place l) c)) (progn (push :value l) 1))) (reverse l))"),
+        "(:PLACE :VALUE)");
+    /* incf */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list 5))) (flet ((foo (x) (car x)) ((setf foo) (v x) (setf (car x) v))) (incf (foo c)) c))"),
+        "(6)");
+    /* push */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((c (list (list 1)))) (flet ((foo (x) (car x)) ((setf foo) (v x) (setf (car x) v))) (push 9 (foo c)) c))"),
+        "((9 1))");
+    /* shadows the global one, in scope only */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((a (list 0)) (b (list 0)) (d (list 0))) (setf (local-setf-probe a) 1) (flet (((setf local-setf-probe) (v x) (setf (car x) v))) (setf (local-setf-probe b) 2)) (setf (local-setf-probe d) 3) (list (car a) (car b) (car d)))"),
+        "((:GLOBAL 1) 2 (:GLOBAL 3))");
+    /* flet body calls the outer one */
+    ASSERT_STR_EQ(eval_print(
+        "(let ((a (list 0))) (flet (((setf local-setf-probe) (v x) (setf (local-setf-probe x) v))) (setf (local-setf-probe a) 4)) a)"),
+        "((:GLOBAL 4))");
+}
+
+/* CLHS 3.4.4: the variable of an &optional or &key parameter may be a
+ * pattern, and () is a pattern that matches only the empty list. */
+TEST(eval_destructuring_patterns_everywhere)
+{
+    /* optional () pattern, default */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional ((() &rest b) '(()))) '(1) (list a b))"),
+        "(1 NIL)");
+    /* optional () pattern, given */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional ((() &rest b) '(()))) '(1 (() 2 3)) (list a b))"),
+        "(1 (2 3))");
+    /* optional pattern, default */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional ((x y) '(9 8) p)) '(1) (list a x y p))"),
+        "(1 9 8 NIL)");
+    /* optional pattern, given */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional ((x y) '(9 8) p) z) '(1 (5 6) 7) (list a x y p z))"),
+        "(1 5 6 T 7)");
+    /* key pattern, given */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (&key ((:k (x y)) '(1 2) p)) '(:k (5 6)) (list x y p))"),
+        "(5 6 T)");
+    /* key pattern, default */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (&key ((:k (x y)) '(1 2) p)) '() (list x y p))"),
+        "(1 2 NIL)");
+    /* optional then rest pattern */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional b &rest (c)) '(1 2 3) (list a b c))"),
+        "(1 2 3)");
+    /* optional, rest, key */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a &optional b &rest r &key k) '(1 2 :k 3) (list a b r k))"),
+        "(1 2 (:K 3) 3)");
+    /* required () */
+    ASSERT_STR_EQ(eval_print(
+        "(destructuring-bind (a ()) '(1 nil) a)"),
+        "1");
+    /* required () rejects a non-empty list */
+    ASSERT_STR_EQ(eval_print(
+        "(handler-case (destructuring-bind (a ()) '(1 (2)) a) (error () :err))"),
+        ":ERR");
+}
+
+/* The same in DEFMACRO and MACROLET lambda lists (Eclector's FIXUP-CASE). */
+TEST(eval_macro_lambda_list_patterns)
+{
+    eval_print(
+        "(defmacro pat-mac-1 (a &optional ((() &body b) '(()))) `'(,a ,b))");
+    eval_print(
+        "(defmacro pat-mac-2 ((a &key ((:s s) :d)) (() &body n) ((&optional o) &body l) &optional ((() &body c) '(()))) \"doc\" `'(,a ,s ,n ,o ,l ,c))");
+    eval_print(
+        "(defmacro pat-mac-3 (&whole w a &key ((:k (x y)) '(1 2)) &environment e) `'(,(car w) ,a ,x ,y ,(if e t nil)))");
+    /* macro optional () pattern, default */
+    ASSERT_STR_EQ(eval_print(
+        "(pat-mac-1 1)"),
+        "(1 NIL)");
+    /* macro optional () pattern, given */
+    ASSERT_STR_EQ(eval_print(
+        "(pat-mac-1 1 (() 2 3))"),
+        "(1 (2 3))");
+    /* eclector fixup-case shape */
+    ASSERT_STR_EQ(eval_print(
+        "(pat-mac-2 (1) (() n) ((o) l))"),
+        "(1 :D (N) O (L) NIL)");
+    /* eclector fixup-case shape, all given */
+    ASSERT_STR_EQ(eval_print(
+        "(pat-mac-2 (1 :s 2) (() n) (() l) (() c))"),
+        "(1 2 (N) NIL (L) (C))");
+    /* macro key pattern with &whole and &environment */
+    ASSERT_STR_EQ(eval_print(
+        "(butlast (pat-mac-3 0 :k (3 4)))"),
+        "(PAT-MAC-3 0 3 4)");
+    /* macrolet optional () pattern */
+    ASSERT_STR_EQ(eval_print(
+        "(macrolet ((m (a &optional ((() &body b) '(()))) `'(,a ,b))) (m 1 (() 2)))"),
+        "(1 (2))");
+    /* macro docstring kept */
+    ASSERT_STR_EQ(eval_print(
+        "(documentation 'pat-mac-2 'function)"),
+        "\"doc\"");
+    /* macro too many arguments */
+    ASSERT_STR_EQ(eval_print(
+        "(handler-case (macroexpand '(pat-mac-1 1 (()) 3)) (error () :err))"),
+        ":ERR");
+}
+
 /* --- destructuring-bind --- */
 
 TEST(eval_destructuring_bind_simple)
@@ -12382,6 +12524,9 @@ int main(void)
     RUN(eval_destructuring_bind_dotted_pair);
     RUN(eval_destructuring_bind_dotted_tail);
     RUN(eval_destructuring_bind_dotted_nested);
+    RUN(eval_local_setf_function);
+    RUN(eval_destructuring_patterns_everywhere);
+    RUN(eval_macro_lambda_list_patterns);
     RUN(eval_destructuring_bind_dotted_after_optional);
     RUN(eval_destructuring_bind_dotted_optional_defaulted);
     RUN(eval_destructuring_bind_dotted_macroexpand_path);

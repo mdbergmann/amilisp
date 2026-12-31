@@ -1403,7 +1403,12 @@ void compile_load_time_value(CL_Compiler *c, CL_Obj form)
      * the function body so it only runs when the FASL is loaded and the
      * function is first called — by which point any forward-referenced
      * functions are defined.  A fresh (NIL . NIL) cell per LTV occurrence
-     * acts as the memo slot; its CAR is T once initialized, CDR holds the value.
+     * acts as the memo slot; its CAR is :%LTV-DONE once initialized, CDR holds
+     * the value.  The marker is not T because the FASL writer has to know the
+     * cell: a form that COMPILE-FILE also evaluates (EVAL-WHEN with
+     * :COMPILE-TOPLEVEL) fills it before the unit is written, and the FASL
+     * must carry it empty, or the loaded code uses a copy of the compile-time
+     * value (fasl_ltv_cell_p).
      *
      * REPL/LOAD (cl_compiling_to_file==0): compile-time IS load-time.
      * Evaluate now in the null lexical environment, emit result as a constant. */
@@ -1417,7 +1422,7 @@ void compile_load_time_value(CL_Compiler *c, CL_Obj form)
          * Implementation:
          *  1. Compile value-form via cl_compile() (null lexical env) → thunk.
          *  2. Build an init bytecode: (progn (rplacd cell (funcall thunk))
-         *                                    (rplaca cell t))
+         *                                    (rplaca cell :%ltv-done))
          *     Append this to cl_ltv_init_buf so cf_process_toplevel_form emits
          *     it as a FASL unit BEFORE the containing defun — the FASL loader
          *     runs it at load time, satisfying CLHS.
@@ -1425,7 +1430,7 @@ void compile_load_time_value(CL_Compiler *c, CL_Obj form)
          *       (let ((G (quote cell)))
          *         (if (car G) (cdr G)
          *             (progn (rplacd G (funcall (quote thunk)))
-         *                    (rplaca G t) (cdr G))))
+         *                    (rplaca G :%ltv-done) (cdr G))))
          *     The IF guard handles the degenerate case where the init thunk
          *     didn't run (e.g. function called before FASL loader completed).
          *
@@ -1496,7 +1501,7 @@ void compile_load_time_value(CL_Compiler *c, CL_Obj form)
            (LET ((G (QUOTE cell)))
              (IF (CAR G) (CDR G)
                  (PROGN (RPLACD G (FUNCALL (QUOTE thunk)))
-                        (RPLACA G T) (CDR G)))) */
+                        (RPLACA G :%LTV-DONE) (CDR G)))) */
 
         /* Each operator is interned in the statement before the list that
          * uses it, never inside that call's argument list (mem.h, cl_list2):
@@ -1522,12 +1527,12 @@ void compile_load_time_value(CL_Compiler *c, CL_Obj form)
         rplacd_call = cl_list3(tmp, gensym, funcall_thunk);
         CL_GC_PROTECT(rplacd_call);        /* 11 */
 
-        /* (RPLACA G T) */
+        /* (RPLACA G :%LTV-DONE) */
         tmp = cl_intern_in("RPLACA", 6, cl_package_cl);
-        rplaca_call = cl_list3(tmp, gensym, SYM_T);
+        rplaca_call = cl_list3(tmp, gensym, KW_LTV_DONE);
         CL_GC_PROTECT(rplaca_call);        /* 12 */
 
-        /* (PROGN (RPLACD G ...) (RPLACA G T) (CDR G)) */
+        /* (PROGN (RPLACD G ...) (RPLACA G :%LTV-DONE) (CDR G)) */
         tmp = cl_intern_in("PROGN", 5, cl_package_cl);
         progn_form = cl_list4(tmp, rplacd_call, rplaca_call, cdr_g2);
         CL_GC_PROTECT(progn_form);         /* 13 */
@@ -2057,7 +2062,7 @@ void compile_named_lambda(CL_Compiler *c, CL_Obj form)
  * Called from compile_defun after the lambda is compiled, using the OUTER
  * compiler c.  Produces:
  *   (progn (rplacd (quote cell) (funcall (quote thunk)))
- *          (rplaca (quote cell) t))
+ *          (rplaca (quote cell) :%ltv-done))
  * followed by OP_POP to discard the init result.
  *
  * Because this compiles with the outer compiler c (not a fresh inner
@@ -2095,9 +2100,9 @@ static void compile_defun_emit_ltv_init(CL_Compiler *c, CL_Obj cell, CL_Obj thun
     rplacd_init = cl_list3(tmp, quoted_cell, funcall_thunk);
     CL_GC_PROTECT(rplacd_init);            /*  6 */
 
-    /* (RPLACA (QUOTE cell) T) */
+    /* (RPLACA (QUOTE cell) :%LTV-DONE) */
     tmp = cl_intern_in("RPLACA", 6, cl_package_cl);
-    rplaca_init = cl_list3(tmp, quoted_cell, SYM_T);
+    rplaca_init = cl_list3(tmp, quoted_cell, KW_LTV_DONE);
     CL_GC_PROTECT(rplaca_init);            /*  7 */
 
     /* (PROGN (RPLACD ...) (RPLACA ...)) */
@@ -2106,7 +2111,7 @@ static void compile_defun_emit_ltv_init(CL_Compiler *c, CL_Obj cell, CL_Obj thun
     CL_GC_PROTECT(init_form);              /*  8 */
 
     compile_expr(c, init_form);
-    cl_emit(c, OP_POP);  /* discard (rplaca cell t) result */
+    cl_emit(c, OP_POP);  /* discard (rplaca cell :%ltv-done) result */
 
     CL_GC_UNPROTECT(8);
 }
@@ -2271,6 +2276,8 @@ int defmacro_needs_destructuring(CL_Obj ll)
             ll = cl_cdr(ll);
             continue;
         }
+        if (param == SYM_AMP_AUX)   /* (var init) specs from here on */
+            return 0;
         if (defmacro_is_ll_keyword(param)) {
             ll = cl_cdr(ll);
             continue;
@@ -2283,6 +2290,59 @@ int defmacro_needs_destructuring(CL_Obj ll)
         ll = cl_cdr(ll);
     }
     return 0;
+}
+
+/* Whether macro lambda list LL (its first element the &whole parameter) has a
+ * pattern that cannot become a gensym parameter of the expander's lambda: ()
+ * as a required parameter, or any pattern as an &optional or &key variable,
+ * whose default and supplied-p belong to that parameter.  So does &aux after
+ * a pattern: its init forms see the variables that the pattern binds. */
+int defmacro_needs_full_destructuring(CL_Obj ll)
+{
+    int section = 0;   /* 0 required, 1 &optional, 2 &key */
+    int patterns = 0;
+
+    for (ll = cl_cdr(ll); CL_CONS_P(ll); ll = cl_cdr(ll)) {
+        CL_Obj p = cl_car(ll);
+        if (p == SYM_AMP_OPTIONAL) section = 1;
+        else if (p == SYM_AMP_KEY) section = 2;
+        else if (p == SYM_AMP_AUX) return patterns;
+        else if (p == SYM_AMP_REST || p == SYM_AMP_BODY) {
+            ll = cl_cdr(ll);                 /* its variable or pattern */
+            if (!CL_CONS_P(ll)) return 0;
+            if (CL_CONS_P(cl_car(ll))) patterns = 1;
+        } else if (section == 0) {
+            if (CL_NULL_P(p)) return 1;
+            if (CL_CONS_P(p)) patterns = 1;
+        } else if (CL_CONS_P(p)) {
+            CL_Obj var = cl_car(p);
+            if (section == 2) {              /* ((keyword var) ...) */
+                if (!CL_CONS_P(var)) continue;
+                var = cl_car(cl_cdr(var));
+            }
+            if (!CL_SYMBOL_P(var)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Rewrite (whole . params) / body into
+ *   (whole &rest #:args) / ((destructuring-bind params #:args . body))
+ * so DESTRUCTURING-BIND, which knows every pattern, does all the binding.
+ * LL and BODY point at GC-protected variables of the caller. */
+void defmacro_full_destructuring(CL_Obj *ll, CL_Obj *body)
+{
+    CL_Obj gs = defmacro_gensym();
+    CL_Obj form;
+
+    CL_GC_PROTECT(gs);
+    form = cl_cons(gs, *body);
+    form = cl_list_star3(SYM_DESTRUCTURING_BIND, cl_cdr(*ll), form);
+    *body = cl_cons(form, CL_NIL);
+    form = cl_cons(gs, CL_NIL);
+    form = cl_cons(SYM_AMP_REST, form);
+    *ll = cl_cons(cl_car(*ll), form);
+    CL_GC_UNPROTECT(1);
 }
 
 void compile_defmacro(CL_Compiler *c, CL_Obj form)
@@ -2375,6 +2435,9 @@ void compile_defmacro(CL_Compiler *c, CL_Obj form)
         /* Prepend whole_var as the first parameter */
         lambda_list = cl_cons(whole_var, lambda_list);
     }
+
+    if (defmacro_needs_full_destructuring(lambda_list))
+        defmacro_full_destructuring(&lambda_list, &body);
 
     /* Transform destructuring lambda lists:
      * Replace list parameters with gensyms and wrap body in

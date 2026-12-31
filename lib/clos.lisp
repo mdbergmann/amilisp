@@ -48,7 +48,7 @@
     (cpl nil) (effective-slots nil) (slot-index-table nil)
     (direct-subclasses nil) (direct-methods nil)
     (prototype nil) (finalized-p nil) (default-initargs nil)
-    (direct-default-initargs nil)))
+    (direct-default-initargs nil)) t)
 
 ;; built-in-class: same layout as standard-class, used as metaclass for built-in types
 (%register-struct-type 'built-in-class 12 'standard-class
@@ -56,7 +56,7 @@
     (cpl nil) (effective-slots nil) (slot-index-table nil)
     (direct-subclasses nil) (direct-methods nil)
     (prototype nil) (finalized-p nil) (default-initargs nil)
-    (direct-default-initargs nil)))
+    (direct-default-initargs nil)) t)
 
 ;;; --- Class metaobject accessors ---
 
@@ -464,7 +464,7 @@ directly instead of attempting a symbol lookup."
 (%register-struct-type 'standard-direct-slot-definition 9 nil
   '((name nil) (initargs nil) (initform nil) (initfunction nil)
     (type nil) (allocation :instance)
-    (readers nil) (writers nil) (documentation nil)))
+    (readers nil) (writers nil) (documentation nil)) t)
 
 ;;; standard-effective-slot-definition layout (5 slots) — compact form
 ;;; sharing indices 0/1/3 with direct-slot-definition so that the
@@ -477,7 +477,7 @@ directly instead of attempting a symbol lookup."
 ;;; slot reachable via class-direct-slots).
 (%register-struct-type 'standard-effective-slot-definition 5 nil
   '((name nil) (initargs nil) (location nil)
-    (initfunction nil) (allocation :instance)))
+    (initfunction nil) (allocation :instance)) t)
 
 ;;; Class hierarchy for slot-definition metaobjects.
 ;;; AMOP places DIRECT-SLOT-DEFINITION and EFFECTIVE-SLOT-DEFINITION as
@@ -630,7 +630,7 @@ directly instead of attempting a symbol lookup."
 ;;; used in DEFMETHOD forms.
 
 (%register-struct-type 'eql-specializer 1 nil
-  '((object nil)))
+  '((object nil)) t)
 
 (%make-bootstrap-class 'eql-specializer
   (list (find-class 'standard-object)))
@@ -1165,10 +1165,10 @@ Specialize via defmethod to provide lazy initialization."
           (%register-struct-type name (+ 12 (length instance-esds))
                                  'standard-class
                                  (append +standard-class-slot-layout+
-                                         struct-slot-specs))
+                                         struct-slot-specs) t)
           (%register-struct-type name (length instance-esds)
                                  (if direct-super-names (car direct-super-names) nil)
-                                 struct-slot-specs))))
+                                 struct-slot-specs t))))
   class)
 
 (defun %unfinalize-class (class)
@@ -1574,12 +1574,22 @@ Specialize via defmethod to provide lazy initialization."
 ;;; Phase 4: make-instance + Initialization
 ;;; ====================================================================
 
+(defun %condition-class-p (class)
+  "True when CLASS is a condition type.  Those have no effective slots, so
+   an ordinary class with slots is told apart without a walk of its CPL."
+  (and (null (class-effective-slots class))
+       (member (find-class 'condition) (class-precedence-list class) :test #'eq)
+       t))
+
 (defun allocate-instance (class)
   "Allocate a fresh instance of CLASS with all instance slots unbound.
    Class-allocated slots don't take struct storage -- they live in the
-   cons cell attached to their effective-slot-definition."
+   cons cell attached to their effective-slot-definition.
+   A condition type yields a condition, not an instance."
   (let ((name (class-name class))
         (n 0))
+    (when (%condition-class-p class)
+      (return-from allocate-instance (%allocate-condition name)))
     (dolist (esd (class-effective-slots class))
       (when (eq (slot-definition-allocation esd) :instance)
         (setq n (+ n 1))))
@@ -1651,6 +1661,11 @@ Specialize via defmethod to provide lazy initialization."
          ;; evaluate the initform function and prepend to initargs
          (defaults (class-default-initargs class))
          (effective-initargs initargs))
+    ;; CLHS leaves MAKE-INSTANCE of a condition type open; SBCL and CCL
+    ;; make the condition, and libraries (Coalton) count on it.
+    (when (%condition-class-p class)
+      (return-from make-instance
+        (apply #'make-condition (class-name class) initargs)))
     (when defaults
       (dolist (default defaults)
         (let ((key (first default))
@@ -1690,7 +1705,7 @@ Specialize via defmethod to provide lazy initialization."
   '((name nil) (lambda-list nil) (methods nil)
     (discriminating-function nil) (method-combination nil)
     (dispatch-cache nil) (cacheable-p nil) (eql-value-sets nil)
-    (inline-cache nil)))
+    (inline-cache nil)) t)
 
 ;;; standard-method: 6 slots
 ;;;   0: generic-function, 1: specializers, 2: qualifiers, 3: function,
@@ -1705,7 +1720,7 @@ Specialize via defmethod to provide lazy initialization."
 ;;; bindings on every call.
 (%register-struct-type 'standard-method 6 nil
   '((generic-function nil) (specializers nil) (qualifiers nil)
-    (function nil) (lambda-list nil) (simple-primary-p nil)))
+    (function nil) (lambda-list nil) (simple-primary-p nil)) t)
 
 ;;; Funcallable metaclass hierarchy (AMOP §5.5).
 ;;;
@@ -4154,7 +4169,7 @@ since user-defined method classes are out of scope."
 ;;;   5: builder                      - long-form body closure (or NIL)
 (%register-struct-type 'standard-method-combination 6 nil
   '((name nil) (options nil) (type nil)
-    (operator nil) (identity-with-one-argument nil) (builder nil)))
+    (operator nil) (identity-with-one-argument nil) (builder nil)) t)
 
 (%make-bootstrap-class 'standard-method-combination
   (list (find-class 'standard-object)))
@@ -4901,6 +4916,12 @@ protocol hook a user metaclass would override to substitute a subclass."
                (make-list (%struct-slot-count type-name)
                           :initial-element nil)))))
 
+(defvar amilisp::*slot-dump-init-form* nil
+  "The init form of the last MAKE-LOAD-FORM-SAVING-SLOTS call that saved
+   every slot of a plain structure.  %FASL-LOAD-FORM compares by EQ: when a
+   MAKE-LOAD-FORM method returns exactly that, the writer's structure dump
+   does the same and is far smaller than one SETF form per slot.")
+
 (defun make-load-form-saving-slots (object &key slot-names environment)
   "CLHS 7.6: return (VALUES creation-form init-form) that reconstruct
    OBJECT by allocating an instance of its type and restoring SLOT-NAMES
@@ -4915,9 +4936,14 @@ protocol hook a user metaclass would override to substitute a subclass."
       (when (slot-boundp object sn)
         (push `(setf (slot-value ',object ',sn) ',(slot-value object sn))
               inits)))
-    (values
-     `(amilisp::%allocate-for-load ',(%object-load-form-type-name object))
-     `(progn ,@(nreverse inits) ',object))))
+    (let ((init `(progn ,@(nreverse inits) ',object))
+          (class (find-class (%struct-type-name object) nil)))
+      (unless (or slot-names
+                  (and class (class-slot-index-table class)))
+        (setq amilisp::*slot-dump-init-form* init))
+      (values
+       `(amilisp::%allocate-for-load ',(%object-load-form-type-name object))
+       init))))
 
 (defun amilisp::%make-load-form-active-p ()
   "T iff MAKE-LOAD-FORM has at least one user method.  The FASL writer's
@@ -4935,11 +4961,18 @@ protocol hook a user metaclass would override to substitute a subclass."
   "Called by the FASL writer's pre-pass.  If OBJECT has an applicable
    MAKE-LOAD-FORM method, call it and return (creation-form . init-form)
    (init-form may be NIL); otherwise return NIL so the writer keeps
-   OBJECT on the built-in structure-dump path."
+   OBJECT on the built-in structure-dump path.  NIL as well when the method
+   only asks for what that path does (see *SLOT-DUMP-INIT-FORM*)."
   (when (and (fboundp 'make-load-form)
              (compute-applicable-methods #'make-load-form (list object)))
-    (multiple-value-bind (creation init) (make-load-form object)
-      (cons creation init))))
+    (let ((amilisp::*slot-dump-init-form* nil))
+      (multiple-value-bind (creation init) (make-load-form object)
+        (unless (and init
+                     (eq init amilisp::*slot-dump-init-form*)
+                     (consp creation)
+                     (eq (car creation) 'amilisp::%allocate-for-load)
+                     (eq (second (car (last init))) object))
+          (cons creation init))))))
 
 ;;; --- Provide module ---
 (provide "clos")

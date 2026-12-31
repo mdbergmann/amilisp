@@ -18,6 +18,7 @@
 #include "platform/platform.h"
 #include <string.h>
 #include <math.h>
+#include <setjmp.h>
 
 /* Helper: eval a string, return the CL_Obj */
 static CL_Obj eval_obj(const char *str)
@@ -1616,8 +1617,10 @@ TEST(serialize_shared_table_grows)
  * used to be skipped, and every reference to the object then read as NIL. */
 TEST(deserialize_shared_id_out_of_range)
 {
-    static const uint8_t bad[] = { FASL_TAG_OBJ_DEF, 0xFF, 0xFF, FASL_TAG_T };
-    static const uint8_t last[] = { FASL_TAG_OBJ_DEF, 0xFF, 0xFE, FASL_TAG_T };
+    static const uint8_t bad[] =
+        { FASL_TAG_OBJ_DEF32, 0x00, 0x10, 0x00, 0x00, FASL_TAG_T };
+    static const uint8_t last[] =
+        { FASL_TAG_OBJ_DEF32, 0x00, 0x0F, 0xFF, 0xFF, FASL_TAG_T };
     CL_FaslReader r;
 
     cl_fasl_reader_init(&r, bad, sizeof(bad));
@@ -2880,6 +2883,36 @@ TEST(cache_paths_differ_for_different_dirs)
     ASSERT(strstr(path_b, ".fasl") != NULL);
 }
 
+/* A GC during a load must visit shared objects past id 65535.  A 16-bit
+ * loop counter never reaches shared_count, so bail out after too many. */
+#define VISIT_N 70000u
+static jmp_buf visit_bail;
+static uint32_t visit_count;
+
+static void count_visit(CL_Obj *slot)
+{
+    (void)slot;
+    if (++visit_count > VISIT_N) longjmp(visit_bail, 1);
+}
+
+TEST(gc_visits_readers_beyond_16_bits)
+{
+    static CL_Obj objs[VISIT_N];   /* all NIL */
+    static const uint8_t data[1] = { 0 };
+    CL_FaslReader r;
+
+    cl_fasl_reader_init(&r, data, sizeof(data));
+    r.shared_objs = objs;
+    r.shared_cap = VISIT_N;
+    r.shared_count = VISIT_N;
+    visit_count = 0;
+    cl_fasl_reader_register(&r);
+    if (setjmp(visit_bail) == 0)
+        cl_fasl_gc_visit_readers(count_visit);
+    cl_fasl_reader_unregister(&r);
+    ASSERT_EQ_INT((int)visit_count, (int)VISIT_N);
+}
+
 /* ================================================================
  * main
  * ================================================================ */
@@ -2979,6 +3012,7 @@ int main(void)
     RUN(serialize_lock_sharing_preserved);
     RUN(serialize_cons_head_sharing_preserved);
     RUN(serialize_many_shared_cons_cells);
+    RUN(gc_visits_readers_beyond_16_bits);
 
     /* Bytecode serialization (manually constructed) */
     RUN(serialize_bytecode_simple);

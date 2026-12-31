@@ -88,7 +88,7 @@ static uint32_t hash_string_content(CL_Obj s, int ci)
  * keys_equal compares bit-vectors elementwise under EQUAL (CLHS), so the hash
  * must be content-based too or equal keys land in different buckets.  Under
  * EQUALP, hash_obj instead takes the type-blind array-hash path (see
- * equalp_xarr_len/equalp_xarr_elt) so bit-vectors hash compatibly with
+ * equalp_array_len/equalp_array_elt) so bit-vectors hash compatibly with
  * equal-content byte/general vectors. */
 static uint32_t hash_bit_vector_content(CL_Obj obj)
 {
@@ -101,37 +101,77 @@ static uint32_t hash_bit_vector_content(CL_Obj obj)
     return hash;
 }
 
-/* --- Cross-type EQUALP array length/element accessors ---
+/* --- Arrays as EQUALP keys ---
  *
- * bi_equalp (builtins.c equalp_arr1d_*) treats general vectors, bit-vectors,
- * and byte-vectors of equal rank-1 content as EQUALP-equal regardless of
- * concrete type.  hash_obj/keys_equal must honor that same equivalence for
- * :test 'equalp hash tables, or a key of one concrete array type becomes
- * unfindable via an EQUALP-equal key of another (e.g. a byte-vector key vs.
- * an equal-content general-vector lookup). */
-static uint32_t equalp_xarr_len(CL_Obj x)
+ * EQUALP ignores the concrete type of an array (CLHS EQUALP; bi_equalp in
+ * builtins.c): "ab" and #(#\a #\B), or #*10 and #(1 0), are one key.  What
+ * counts is the rank, the dimensions and the active elements. */
+static int is_equalp_array(CL_Obj x)
 {
-    uint8_t type = CL_HDR_TYPE(CL_OBJ_TO_PTR(x));
-    if (type == TYPE_BIT_VECTOR)
+    return CL_ANY_STRING_P(x) || CL_VECTOR_P(x) || CL_BIT_VECTOR_P(x) ||
+           CL_BYTE_VECTOR_P(x);
+}
+
+static uint32_t equalp_array_len(CL_Obj x)
+{
+    if (CL_ANY_STRING_P(x)) return cl_string_length(x);
+    if (CL_BIT_VECTOR_P(x))
         return cl_bv_active_length((CL_BitVector *)CL_OBJ_TO_PTR(x));
-    if (type == TYPE_BYTE_VECTOR)
+    if (CL_BYTE_VECTOR_P(x))
         return cl_bytevec_active_length((CL_ByteVector *)CL_OBJ_TO_PTR(x));
     return cl_vector_active_length((CL_Vector *)CL_OBJ_TO_PTR(x));
 }
 
-static CL_Obj equalp_xarr_elt(CL_Obj x, uint32_t i)
+static CL_Obj equalp_array_elt(CL_Obj x, uint32_t i)
 {
-    uint8_t type = CL_HDR_TYPE(CL_OBJ_TO_PTR(x));
-    if (type == TYPE_BIT_VECTOR)
+    if (CL_ANY_STRING_P(x)) return CL_MAKE_CHAR(cl_string_char_at(x, i));
+    if (CL_BIT_VECTOR_P(x))
         return CL_MAKE_FIXNUM(cl_bv_get_bit((CL_BitVector *)CL_OBJ_TO_PTR(x), i));
-    if (type == TYPE_BYTE_VECTOR)
+    if (CL_BYTE_VECTOR_P(x))
         return CL_MAKE_FIXNUM(cl_bytevec_get((CL_ByteVector *)CL_OBJ_TO_PTR(x), i));
     return cl_vector_data((CL_Vector *)CL_OBJ_TO_PTR(x))[i];
 }
 
-static int is_equalp_xarr(CL_Obj x)
+/* Dimensions of a multi-dimensional array, NULL (rank 1) for the others. */
+static CL_Obj *equalp_array_dims(CL_Obj x, uint32_t *rank)
 {
-    return CL_VECTOR_P(x) || CL_BIT_VECTOR_P(x) || CL_BYTE_VECTOR_P(x);
+    if (CL_VECTOR_P(x)) {
+        CL_Vector *v = (CL_Vector *)CL_OBJ_TO_PTR(x);
+        if (v->rank > 1) {
+            *rank = v->rank;
+            return v->data;
+        }
+    }
+    *rank = 1;
+    return NULL;
+}
+
+static int equalp_same_dims(CL_Obj a, CL_Obj b)
+{
+    uint32_t ra, rb, i;
+    CL_Obj *da = equalp_array_dims(a, &ra), *db = equalp_array_dims(b, &rb);
+    if (ra != rb) return 0;
+    if (da != NULL)
+        for (i = 0; i < ra; i++)
+            if (da[i] != db[i]) return 0;
+    return 1;
+}
+
+/* If every active element of X is a character, store the hash a string of
+ * them has (hash_string_ci) and return 1. */
+static int equalp_array_string_hash(CL_Obj x, uint32_t len, uint32_t *out)
+{
+    uint32_t hash = 0, i;
+    for (i = 0; i < len; i++) {
+        CL_Obj e = equalp_array_elt(x, i);
+        int ch;
+        if (!CL_CHAR_P(e)) return 0;
+        ch = CL_CHAR_VAL(e);
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        hash = ((hash << 5) | (hash >> 27)) ^ (uint8_t)ch;
+    }
+    *out = hash;
+    return 1;
 }
 
 /* --- Bit mixer for identity/fixnum hashing --- */
@@ -157,7 +197,22 @@ static inline CL_Obj *ht_get_buckets(CL_Hashtable *ht)
 
 /* --- Hash function for CL objects --- */
 
+/* How many list elements and structure slots one key's hash folds in, at all
+ * depths together: enough to tell keys with a common prefix apart, and a
+ * bound on the recursion.  gc_key_addr_sensitive relies on the EQUAL one. */
+#define HASH_NODES_EQUAL  CL_HT_HASH_NODES
+#define HASH_NODES_EQUALP 32
+
+static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget);
+
 static uint32_t hash_obj(CL_Obj obj, uint32_t test)
+{
+    int budget = test == CL_HT_TEST_EQUALP ? HASH_NODES_EQUALP
+                                           : HASH_NODES_EQUAL;
+    return hash_node(obj, test, &budget);
+}
+
+static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
 {
     /* For eq: hash by identity */
     if (test == CL_HT_TEST_EQ)
@@ -187,6 +242,9 @@ static uint32_t hash_obj(CL_Obj obj, uint32_t test)
 
     /* For equal/equalp: structural hash */
     if (CL_NULL_P(obj)) return 0;
+    /* EQUALP compares numbers with =, across types. */
+    if (test == CL_HT_TEST_EQUALP && CL_NUMBER_P(obj))
+        return hash_mix(cl_numeric_key_hash(obj));
     if (CL_FIXNUM_P(obj)) return hash_mix(obj);
     if (CL_CHAR_P(obj)) {
         if (test == CL_HT_TEST_EQUALP) {
@@ -251,15 +309,17 @@ static uint32_t hash_obj(CL_Obj obj, uint32_t test)
             return hash_mix(hash_string_content(obj, test == CL_HT_TEST_EQUALP));
         if ((type == TYPE_VECTOR || type == TYPE_BIT_VECTOR ||
              type == TYPE_BYTE_VECTOR) && test == CL_HT_TEST_EQUALP) {
-            /* EQUALP descends general/bit/byte vectors alike (keys_equal) —
-             * fold in length and the first element only, mirroring the cons
-             * rule below.  Deliberately type-blind so equal-content arrays of
-             * different concrete types (e.g. a byte-vector and a general
-             * vector) hash identically — see is_equalp_xarr/keys_equal. */
-            uint32_t len = equalp_xarr_len(obj);
-            uint32_t h = len * 31u + 2u;
-            if (len > 0)
-                h = h * 31u + hash_obj(equalp_xarr_elt(obj, 0), test);
+            /* Length and first element, whatever the concrete type; an array
+             * of characters only (an empty one too) hashes like the string
+             * it is EQUALP to. */
+            uint32_t len = equalp_array_len(obj);
+            uint32_t h;
+            if (equalp_array_string_hash(obj, len, &h))
+                return hash_mix(h);
+            h = len * 31u + 2u;
+            h = h * 31u + (*budget > 0
+                ? ((*budget)--, hash_node(equalp_array_elt(obj, 0), test, budget))
+                : 0);
             return h;
         }
         if (type == TYPE_BIT_VECTOR)
@@ -267,8 +327,37 @@ static uint32_t hash_obj(CL_Obj obj, uint32_t test)
         if (type == TYPE_SYMBOL)
             return hash_mix(obj);
         if (type == TYPE_CONS) {
-            /* Hash first element only (avoid deep recursion) */
-            return hash_obj(cl_car(obj), test) * 31 + 1;
+            uint32_t h = 1;
+            while (CL_CONS_P(obj) && *budget > 0) {
+                CL_Cons *c = (CL_Cons *)CL_OBJ_TO_PTR(obj);
+                (*budget)--;
+                h = h * 31u + hash_node(c->car, test, budget);
+                obj = c->cdr;
+            }
+            return h;
+        }
+        if (type == TYPE_PATHNAME) {
+            /* EQUAL compares pathnames by component (cl_pathname_equal). */
+            CL_Pathname *pn = (CL_Pathname *)CL_OBJ_TO_PTR(obj);
+            uint32_t h = hash_node(pn->name, CL_HT_TEST_EQUAL, budget);
+            h = h * 31u + hash_node(pn->type, CL_HT_TEST_EQUAL, budget);
+            return h * 31u + hash_node(pn->directory, CL_HT_TEST_EQUAL, budget);
+        }
+        if (type == TYPE_HASHTABLE && test == CL_HT_TEST_EQUALP) {
+            /* EQUALP compares tables by test and entries. */
+            CL_Hashtable *kt = (CL_Hashtable *)CL_OBJ_TO_PTR(obj);
+            return hash_mix(kt->count * 4u + kt->test + 1u);
+        }
+        /* EQUALP descends structures (CL_STRUCTURE_OBJECT_P: an instance of
+         * a standard class is hashed by identity, its slots may change). */
+        if (test == CL_HT_TEST_EQUALP && CL_STRUCTURE_OBJECT_P(obj)) {
+            CL_Struct *st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
+            uint32_t h = hash_mix(st->type_desc), i;
+            for (i = 0; i < st->n_slots && *budget > 0; i++) {
+                (*budget)--;
+                h = h * 31u + hash_node(st->slots[i], test, budget);
+            }
+            return hash_mix(h);
         }
     }
 
@@ -286,7 +375,16 @@ uint32_t cl_hashtable_hash_key(CL_Obj key, uint32_t test)
 
 /* --- Key comparison --- */
 
-/* Forward declaration of bi_equal from builtins.c */
+int cl_hashtable_equalp(CL_Obj a_obj, CL_Obj b_obj,
+                        int (*val_eq)(CL_Obj, CL_Obj));
+int cl_pathname_equal(CL_Obj a, CL_Obj b);   /* builtins_pathname.c */
+static int keys_equal(CL_Obj a, CL_Obj b, uint32_t test);
+
+static int keys_equalp(CL_Obj a, CL_Obj b)
+{
+    return keys_equal(a, b, CL_HT_TEST_EQUALP);
+}
+
 static int keys_equal(CL_Obj a, CL_Obj b, uint32_t test)
 {
     if (test == CL_HT_TEST_EQ)
@@ -330,6 +428,8 @@ static int keys_equal(CL_Obj a, CL_Obj b, uint32_t test)
         }
         return a == b;
     }
+    if (test == CL_HT_TEST_EQUALP && CL_NUMBER_P(a))
+        return CL_NUMBER_P(b) && cl_numeric_key_equal(a, b);
     if (CL_FIXNUM_P(a) || CL_CHAR_P(a)) return a == b;
     if (CL_BIGNUM_P(a) && CL_BIGNUM_P(b))
         return cl_bignum_equal(a, b);
@@ -393,54 +493,35 @@ static int keys_equal(CL_Obj a, CL_Obj b, uint32_t test)
         return 1;
     }
 
-    /* Byte-vectors: only EQUALP descends them — under EQUAL they are plain
-     * arrays, compared EQ (handled by the identity check at the top). */
+    /* EQUAL and EQUALP compare pathnames by component. */
+    if (CL_PATHNAME_P(a)) return cl_pathname_equal(a, b);
+
+    /* Arrays: only EQUALP descends them (EQUAL is EQ on arrays other than
+     * strings and bit-vectors, done at the top).  Must agree with hash_node:
+     * the concrete array type does not matter, rank and dimensions do. */
+    if (test == CL_HT_TEST_EQUALP && is_equalp_array(a) && is_equalp_array(b)) {
+        uint32_t la = equalp_array_len(a), i;
+        if (la != equalp_array_len(b) || !equalp_same_dims(a, b)) return 0;
+        for (i = 0; i < la; i++)
+            if (!keys_equalp(equalp_array_elt(a, i), equalp_array_elt(b, i)))
+                return 0;
+        return 1;
+    }
+
+    /* Hash tables: EQUALP only. */
+    if (test == CL_HT_TEST_EQUALP && CL_HASHTABLE_P(a) && CL_HASHTABLE_P(b))
+        return cl_hashtable_equalp(a, b, keys_equalp);
+
+    /* Structures: EQUALP only, same type and slot-wise, like bi_equalp. */
     if (test == CL_HT_TEST_EQUALP &&
-        CL_BYTE_VECTOR_P(a) && CL_BYTE_VECTOR_P(b)) {
-        CL_ByteVector *ba = (CL_ByteVector *)CL_OBJ_TO_PTR(a);
-        CL_ByteVector *bb = (CL_ByteVector *)CL_OBJ_TO_PTR(b);
-        uint32_t la = cl_bytevec_active_length(ba);
-        uint32_t lb = cl_bytevec_active_length(bb);
+        CL_STRUCTURE_OBJECT_P(a) && CL_STRUCT_P(b)) {
+        CL_Struct *sa = (CL_Struct *)CL_OBJ_TO_PTR(a);
+        CL_Struct *sb = (CL_Struct *)CL_OBJ_TO_PTR(b);
         uint32_t i;
-        if (la != lb) return 0;
-        for (i = 0; i < la; i++)
-            if (cl_bytevec_get(ba, i) != cl_bytevec_get(bb, i)) return 0;
-        return 1;
-    }
-
-    /* General vectors: only EQUALP descends them — CLHS EQUAL on arrays
-     * (other than strings and bit-vectors) is EQ, which the identity check
-     * at the top already handled.  The old unconditional descent violated
-     * the contract with hash_obj (content compare + identity hash → misses).
-     * Uses active length/cl_vector_data (fill-pointer aware) to agree with
-     * equalp_xarr_len/elt below and with bi_equalp's equalp_arr1d_* family. */
-    if (test == CL_HT_TEST_EQUALP && CL_VECTOR_P(a) && CL_VECTOR_P(b)) {
-        CL_Vector *va = (CL_Vector *)CL_OBJ_TO_PTR(a);
-        CL_Vector *vb = (CL_Vector *)CL_OBJ_TO_PTR(b);
-        uint32_t la = cl_vector_active_length(va);
-        uint32_t lb = cl_vector_active_length(vb);
-        uint32_t i;
-        if (la != lb) return 0;
-        for (i = 0; i < la; i++) {
-            if (!keys_equal(cl_vector_data(va)[i], cl_vector_data(vb)[i], test)) return 0;
-        }
-        return 1;
-    }
-
-    /* Cross-type EQUALP: a general vector, bit-vector, and byte-vector of
-     * equal (active) length and elementwise-EQUALP-equal content are
-     * EQUALP-equal regardless of concrete type (CLHS, mirrored from
-     * bi_equalp's equalp_arr1d_* family in builtins.c).  Only reached when a
-     * and b are DIFFERENT concrete array types — same-type pairs already
-     * matched one of the blocks above.  Must stay in sync with hash_obj's
-     * matching type-blind EQUALP array-hash formula (equalp_xarr_len/elt) or
-     * lookups by test key won't even reach the right bucket. */
-    if (test == CL_HT_TEST_EQUALP && is_equalp_xarr(a) && is_equalp_xarr(b)) {
-        uint32_t la = equalp_xarr_len(a), lb = equalp_xarr_len(b);
-        uint32_t i;
-        if (la != lb) return 0;
-        for (i = 0; i < la; i++)
-            if (!keys_equal(equalp_xarr_elt(a, i), equalp_xarr_elt(b, i), test)) return 0;
+        if (sa->type_desc != sb->type_desc || sa->n_slots != sb->n_slots)
+            return 0;
+        for (i = 0; i < sa->n_slots; i++)
+            if (!keys_equal(sa->slots[i], sb->slots[i], test)) return 0;
         return 1;
     }
 

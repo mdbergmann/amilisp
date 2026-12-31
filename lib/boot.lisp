@@ -1403,8 +1403,9 @@ Spec is var | (var ...) | ((keyword var) ...)."
                                                              from-pkg))
                                            (error "Package ~A not found" ',from-pkg))))
                           (dolist (s ',syms)
-                            (let ((sym (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)))
-                              (when sym (import sym pkg)))))))
+                            (multiple-value-bind (sym status)
+                                (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)
+                              (when status (import (list sym) pkg)))))))
                    import-froms)
          ,@(mapcar (lambda (import-spec)
                      (let ((from-pkg (car import-spec))
@@ -1414,15 +1415,16 @@ Spec is var | (var ...) | ((keyword var) ...)."
                                                              from-pkg))
                                            (error "Package ~A not found" ',from-pkg))))
                           (dolist (s ',syms)
-                            (let ((sym (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)))
-                              (when sym (shadowing-import sym pkg)))))))
+                            (multiple-value-bind (sym status)
+                                (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)
+                              (when status (shadowing-import (list sym) pkg)))))))
                    shadowing-import-froms)
          ,@(when interns
              `((dolist (s ',interns)
                  (intern (if (symbolp s) (symbol-name s) s) pkg))))
          ,@(when exports
              `((dolist (e ',exports)
-                 (export (intern (if (symbolp e) (symbol-name e) e) pkg) pkg))))
+                 (export (list (intern (if (symbolp e) (symbol-name e) e) pkg)) pkg))))
          ,@(when local-nicks
              `((dolist (ln ',local-nicks)
                  (add-package-local-nickname
@@ -3172,13 +3174,15 @@ group reduces to the ordinary sequential init-then-step."
         (let ((kw (car rest)))
           (setq rest (cdr rest))
           (cond
-            ;; WHILE — termination test at the point where it appears (CLHS 6.1.4)
-            ((%loop-keyword-p kw "WHILE")
-             (push `(unless ,(car rest) (go ,end-tag)) body)
-             (setq rest (cdr rest)))
-            ;; UNTIL — termination test at the point where it appears (CLHS 6.1.4)
-            ((%loop-keyword-p kw "UNTIL")
-             (push `(when ,(car rest) (go ,end-tag)) body)
+            ;; WHILE / UNTIL — termination test at the point where it appears
+            ;; (CLHS 6.1.4).  Before any body clause that point is among the
+            ;; FOR clauses: (loop while l for x = (car l) ...) must test L
+            ;; before X is stepped, so the test joins the preamble, which
+            ;; keeps source order.  After a body clause it is a body form.
+            ((or (%loop-keyword-p kw "WHILE") (%loop-keyword-p kw "UNTIL"))
+             (let ((test (list (if (%loop-keyword-p kw "WHILE") 'unless 'when)
+                               (car rest) `(go ,end-tag))))
+               (if body (push test body) (push test preamble)))
              (setq rest (cdr rest)))
             ;; DO / DOING
             ((or (%loop-keyword-p kw "DO") (%loop-keyword-p kw "DOING"))

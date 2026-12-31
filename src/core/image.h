@@ -27,7 +27,16 @@
 #include "types.h"
 
 #define CL_IMAGE_MAGIC   0x434C494Du   /* "CLIM" */
-#define CL_IMAGE_VERSION 7             /* bump on ANY format change.
+#define CL_IMAGE_VERSION 9             /* bump on ANY format change.
+                                        * v9: EQUAL/EQUALP hash more of a
+                                        * list, EQUALP descends structures
+                                        * (hash_node, CL_SYM_STRUCTURE)
+                                        * and hashes numbers by value
+                                        * across types; pathnames, tables
+                                        * and character vectors by content.
+                                        * v8: CL_Readtable gained `high`,
+                                        * and the standard reader-macro
+                                        * functions are global roots.
                                         * v7: CL_Package gained the
                                         * `reexports` slot; a re-exported
                                         * symbol is no longer on the

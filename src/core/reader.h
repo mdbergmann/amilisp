@@ -22,6 +22,11 @@ CL_Obj cl_read_from_stream(CL_Obj stream);
  * Backs the callable returned by GET-MACRO-CHARACTER for the built-in #\". */
 CL_Obj cl_read_standard_string_from_stream(CL_Obj stream);
 
+/* What the standard reader macro of `ch` -- one of ( ) ' ; ` , # -- does with
+ * STREAM once the character itself has been read.  Sets cl_mv_count to 0 when
+ * the macro yields no object (a comment, a false #+). */
+CL_Obj cl_read_standard_macro_from_stream(CL_Obj stream, int ch);
+
 /* Read from a string buffer (backward-compatible convenience) */
 typedef struct {
     const char *buf;

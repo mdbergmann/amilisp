@@ -493,7 +493,8 @@ static CL_Obj bi_set_clos_class_table(CL_Obj *args, int n)
 
 /* --- Builtins --- */
 
-/* (%register-struct-type name n-slots parent slot-names) */
+/* (%register-struct-type name n-slots parent slot-names &optional standard-p)
+ * STANDARD-P: a CLOS class, whose instances EQUALP compares by identity. */
 static CL_Obj bi_register_struct_type(CL_Obj *args, int n)
 {
     CL_Obj name = args[0];
@@ -501,12 +502,15 @@ static CL_Obj bi_register_struct_type(CL_Obj *args, int n)
     CL_Obj parent = args[2];
     CL_Obj slot_names = args[3];
     CL_Obj entry;
-    CL_UNUSED(n);
 
     if (!CL_SYMBOL_P(name))
         cl_error(CL_ERR_TYPE, "%%REGISTER-STRUCT-TYPE: name must be a symbol");
     if (!CL_FIXNUM_P(n_slots_obj))
         cl_error(CL_ERR_TYPE, "%%REGISTER-STRUCT-TYPE: n-slots must be a fixnum");
+    if (n > 4 && !CL_NULL_P(args[4]))
+        ((CL_Symbol *)CL_OBJ_TO_PTR(name))->flags &= ~(uint32_t)CL_SYM_STRUCTURE;
+    else
+        ((CL_Symbol *)CL_OBJ_TO_PTR(name))->flags |= CL_SYM_STRUCTURE;
 
     /* Build entry: (name n-slots parent (slot-names...)) */
     CL_GC_PROTECT(name);
@@ -1612,7 +1616,7 @@ void cl_builtins_struct_init(void)
     struct_index.dirty = 0;
     struct_index.disabled = 0;
 
-    cl_register_builtin("%REGISTER-STRUCT-TYPE", bi_register_struct_type, 4, 4, cl_package_amilisp);
+    cl_register_builtin("%REGISTER-STRUCT-TYPE", bi_register_struct_type, 4, 5, cl_package_amilisp);
     cl_register_builtin("%MAKE-STRUCT", bi_make_struct, 1, -1, cl_package_amilisp);
     cl_register_builtin("%REGISTER-FUNCALLABLE-GF-TYPE",
                         bi_register_funcallable_gf_type, 1, 1, cl_package_amilisp);

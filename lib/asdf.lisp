@@ -14282,7 +14282,12 @@ Our compile-file reads, compiles, evaluates, and serializes each form."
       (ensure-directories-exist output-file))
     (let ((*package* *package*)
           (*readtable* *readtable*))
-      (compile-file input-file :output-file output-file))))
+      ;; The hook's flags are options of UIOP's COMPILE-FILE*, which our
+      ;; COMPILE-FILE does not take.
+      (call-with-around-compile-hook
+       c (lambda (&rest flags)
+           (declare (ignore flags))
+           (compile-file input-file :output-file output-file))))))
 
 #+amilisp
 (defun perform-lisp-load-fasl (o c)

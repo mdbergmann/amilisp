@@ -2167,8 +2167,8 @@ static int tspec_equal_p(CL_Obj a, CL_Obj b)
  * Range bounds are represented as int64_t with INT64_MIN/INT64_MAX as
  * sentinels for ±∞.  Exclusive bounds `(N)` are normalized to inclusive
  * (lo: lo+1, hi: hi-1) so compare_ranges does plain ≥/≤.  Bignum bounds
- * are not supported — we punt to "uncertain" via the int_range_unknown
- * sentinel so the caller falls back to other rules. */
+ * leave the range unknown here; subtypep then goes through
+ * exact_int_range, which computes them with bignum arithmetic. */
 typedef struct {
     int64_t lo, hi;       /* inclusive after normalization */
     int known;            /* 0 = couldn't parse (e.g. bignum), 1 = ok */
@@ -2370,15 +2370,167 @@ static int is_non_integer_numeric_supertype(CL_Obj type)
     }
 }
 
-/* Attempt subtypep using bounded integer range arithmetic.
+/* An int64_t as a Lisp integer. */
+static CL_Obj int64_to_integer(int64_t v)
+{
+    CL_Obj hi;
+    if (v >= (int64_t)CL_FIXNUM_MIN && v <= (int64_t)CL_FIXNUM_MAX)
+        return CL_MAKE_FIXNUM((int32_t)v);
+    {
+        /* v = hi * 2^40 + mid * 2^20 + low, each a fixnum */
+        uint64_t u = (uint64_t)v;
+        int32_t low = (int32_t)(u & 0xFFFFF);
+        int32_t mid = (int32_t)((u >> 20) & 0xFFFFF);
+        int32_t top = (int32_t)(u >> 40);              /* 24 bits */
+        if (top & 0x800000) top -= 0x1000000;
+        hi = cl_arith_ash(CL_MAKE_FIXNUM(top), CL_MAKE_FIXNUM(20));
+        hi = cl_arith_add(hi, CL_MAKE_FIXNUM(mid));
+        hi = cl_arith_ash(hi, CL_MAKE_FIXNUM(20));
+        return cl_arith_add(hi, CL_MAKE_FIXNUM(low));
+    }
+}
+
+/* One bound of an (integer L H) spec: `*`, an integer, or (N) exclusive.
+ * Stores the inclusive bound in *OUT, NIL for unbounded; 0 if malformed. */
+static int exact_int_bound(CL_Obj bound, int is_low, CL_Obj *out)
+{
+    *out = CL_NIL;
+    if (bound == TYPE_SYM_STAR) return 1;
+    if (CL_INTEGER_P(bound)) { *out = bound; return 1; }
+    if (CL_CONS_P(bound) && CL_NULL_P(cl_cdr(bound)) &&
+        CL_INTEGER_P(cl_car(bound))) {
+        *out = cl_arith_add(cl_car(bound), CL_MAKE_FIXNUM(is_low ? 1 : -1));
+        return 1;
+    }
+    return 0;
+}
+
+/* Widths beyond this would build a bound of more than 8 KB; such a range
+ * stays "uncertain". */
+#define MAX_EXACT_BYTE_WIDTH 65536
+
+/* The inclusive bounds of an integer type SPEC of any size, including an
+ * (and ...) of integer types and deftype names of either.  NIL means
+ * unbounded.  Returns 0 when SPEC is not such a type.  Allocates and may run
+ * deftype expanders: LO and HI point at GC-protected variables. */
+static int exact_int_range(CL_Obj spec, CL_Obj *lo, CL_Obj *hi)
+{
+    int_range_t r;
+    CL_Obj args, arg;
+    const char *hn;
+
+    *lo = CL_NIL;
+    *hi = CL_NIL;
+
+    if (CL_SYMBOL_P(spec)) {
+        CL_Obj expander = cl_get_type_expander(spec);
+        if (!CL_NULL_P(expander))
+            return exact_int_range(cl_vm_apply(expander, &spec, 0), lo, hi);
+    }
+
+    if (CL_CONS_P(spec) && cl_car(spec) == TYPE_SYM_AND) {
+        CL_Obj rest = cl_cdr(spec), l = CL_NIL, h = CL_NIL;
+        int ok = CL_CONS_P(rest);
+        CL_GC_PROTECT(rest);
+        CL_GC_PROTECT(l);
+        CL_GC_PROTECT(h);
+        while (ok && CL_CONS_P(rest)) {
+            ok = exact_int_range(cl_car(rest), &l, &h);
+            if (!ok) break;
+            if (!CL_NULL_P(l) &&
+                (CL_NULL_P(*lo) || cl_arith_compare(l, *lo) > 0)) *lo = l;
+            if (!CL_NULL_P(h) &&
+                (CL_NULL_P(*hi) || cl_arith_compare(h, *hi) < 0)) *hi = h;
+            rest = cl_cdr(rest);
+        }
+        CL_GC_UNPROTECT(3);
+        return ok;
+    }
+
+    r = parse_integer_spec(spec);
+    if (!r.integer_typed) return 0;
+    if (r.known) {
+        if (r.lo != INT_RANGE_LO_INF) *lo = int64_to_integer(r.lo);
+        if (r.hi != INT_RANGE_HI_INF) *hi = int64_to_integer(r.hi);
+        return 1;
+    }
+
+    /* A bound too large for int_range_t, or a malformed spec. */
+    hn = cl_symbol_name(cl_car(spec));
+    args = cl_cdr(spec);
+    if (!CL_CONS_P(args)) return 0;
+    arg = cl_car(args);
+    if (strcmp(hn, "INTEGER") == 0) {
+        int ok;
+        CL_GC_PROTECT(args);
+        ok = exact_int_bound(arg, 1, lo);
+        args = cl_cdr(args);
+        if (ok && CL_CONS_P(args)) ok = exact_int_bound(cl_car(args), 0, hi);
+        CL_GC_UNPROTECT(1);
+        return ok;
+    }
+    if (strcmp(hn, "MOD") == 0) {
+        if (!CL_BIGNUM_P(arg) || cl_arith_minusp(arg)) return 0;
+        *lo = CL_MAKE_FIXNUM(0);
+        *hi = cl_arith_sub(arg, CL_MAKE_FIXNUM(1));
+        return 1;
+    }
+    {   /* (unsigned-byte N) / (signed-byte N) */
+        int is_signed = strcmp(hn, "SIGNED-BYTE") == 0;
+        int32_t n;
+        if (!CL_FIXNUM_P(arg)) return 0;
+        n = CL_FIXNUM_VAL(arg);
+        if (n < 1 || n > MAX_EXACT_BYTE_WIDTH) return 0;
+        *hi = cl_arith_ash(CL_MAKE_FIXNUM(1), CL_MAKE_FIXNUM(n - is_signed));
+        *lo = is_signed ? cl_arith_negate(*hi) : CL_MAKE_FIXNUM(0);
+        *hi = cl_arith_sub(*hi, CL_MAKE_FIXNUM(1));
+        return 1;
+    }
+}
+
+static int subtypep_exact_ranges(CL_Obj t1, CL_Obj t2)
+{
+    CL_Obj lo1 = CL_NIL, hi1 = CL_NIL, lo2 = CL_NIL, hi2 = CL_NIL;
+    int result = -1;
+
+    CL_GC_PROTECT(t2);
+    CL_GC_PROTECT(lo1);
+    CL_GC_PROTECT(hi1);
+    CL_GC_PROTECT(lo2);
+    CL_GC_PROTECT(hi2);
+    if (exact_int_range(t1, &lo1, &hi1) && exact_int_range(t2, &lo2, &hi2)) {
+        if (!CL_NULL_P(lo1) && !CL_NULL_P(hi1) &&
+            cl_arith_compare(lo1, hi1) > 0)
+            result = 1;                          /* type1 is empty */
+        else if (!CL_NULL_P(lo2) &&
+                 (CL_NULL_P(lo1) || cl_arith_compare(lo1, lo2) < 0))
+            result = 0;
+        else if (!CL_NULL_P(hi2) &&
+                 (CL_NULL_P(hi1) || cl_arith_compare(hi1, hi2) > 0))
+            result = 0;
+        else
+            result = 1;
+    }
+    CL_GC_UNPROTECT(5);
+    return result;
+}
+
+/* Attempt subtypep using integer range arithmetic.  May allocate: the caller
+ * protects T1 and T2 if it goes on to use them.
  * Returns:
  *   1 = (T T)         certain subtype
  *   0 = (NIL T)       certain non-subtype
  *  -1 = uncertain / not applicable; caller should try other rules. */
 int cl_subtypep_integer_ranges(CL_Obj t1, CL_Obj t2)
 {
-    int_range_t r1 = parse_integer_spec(t1);
-    int_range_t r2 = parse_integer_spec(t2);
+    int_range_t r1, r2;
+
+    if ((CL_CONS_P(t1) && cl_car(t1) == TYPE_SYM_AND) ||
+        (CL_CONS_P(t2) && cl_car(t2) == TYPE_SYM_AND))
+        return subtypep_exact_ranges(t1, t2);
+
+    r1 = parse_integer_spec(t1);
+    r2 = parse_integer_spec(t2);
 
     /* If neither side is integer-typed, this rule doesn't apply. */
     if (!r1.integer_typed && !r2.integer_typed) return -1;
@@ -2412,8 +2564,7 @@ int cl_subtypep_integer_ranges(CL_Obj t1, CL_Obj t2)
      * etc., and t2 integer with non-integer t1 returns uncertain). */
     if (!r1.integer_typed || !r2.integer_typed) return -1;
 
-    /* Either side known=0 (e.g. bignum bound) → uncertain. */
-    if (!r1.known || !r2.known) return -1;
+    if (!r1.known || !r2.known) return subtypep_exact_ranges(t1, t2);
 
     /* Empty t1 (lo > hi) means t1 = NIL, which is a subtype of anything. */
     if (r1.lo > r1.hi) return 1;
@@ -2673,6 +2824,26 @@ static CL_Obj bi_subtypep(CL_Obj *args, int n)
         CL_Obj head1 = CL_CONS_P(type1) ? cl_car(type1) : CL_NIL;
         CL_Obj head2 = CL_CONS_P(type2) ? cl_car(type2) : CL_NIL;
 
+        /* An (and ...) of integer types is one range.  Settle it as such: the
+         * conjunct-wise rules below would call (and fixnum unsigned-byte)
+         * certainly not a subtype of (integer 0 <big>), because neither
+         * conjunct alone is. */
+        if (head1 == TYPE_SYM_AND || head2 == TYPE_SYM_AND) {
+            int code;
+            CL_GC_PROTECT(type1);
+            CL_GC_PROTECT(type2);
+            code = cl_subtypep_integer_ranges(type1, type2);
+            CL_GC_UNPROTECT(2);
+            if (code != -1) {
+                cl_mv_count = 2;
+                cl_mv_values[0] = code ? SYM_T : CL_NIL;
+                cl_mv_values[1] = SYM_T;
+                return cl_mv_values[0];
+            }
+            head1 = CL_CONS_P(type1) ? cl_car(type1) : CL_NIL;
+            head2 = CL_CONS_P(type2) ? cl_car(type2) : CL_NIL;
+        }
+
         /* (or A B ...) ⊆ T2 — true iff every Ai ⊆ T2.  A single certain "no"
          * makes the whole thing a certain "no".
          *
@@ -2931,8 +3102,11 @@ static CL_Obj bi_subtypep(CL_Obj *args, int n)
      * via canonicalization.  Returns 1 if the rule fired (and populated
      * cl_mv_values); 0 to fall through to atomic-INTEGER handling. */
     {
-        extern int cl_subtypep_integer_ranges(CL_Obj t1, CL_Obj t2);
-        int result_code = cl_subtypep_integer_ranges(type1, type2);
+        int result_code;
+        CL_GC_PROTECT(type1);
+        CL_GC_PROTECT(type2);
+        result_code = cl_subtypep_integer_ranges(type1, type2);
+        CL_GC_UNPROTECT(2);
         if (result_code != -1) {
             /* result_code: 1 = certain yes, 0 = certain no */
             cl_mv_count = 2;

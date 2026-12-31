@@ -764,8 +764,18 @@ static int gc_key_addr_sensitive(CL_Obj key, uint32_t test)
     case TYPE_CONS:
         if (test == CL_HT_TEST_EQL)
             return 1;             /* cons hashed by identity under eql */
-        /* equal/equalp: hash_obj() folds in only the car */
-        return gc_key_addr_sensitive(((CL_Cons *)CL_OBJ_TO_PTR(key))->car, test);
+        /* equal/equalp: hash_node() folds in a bounded number of elements;
+         * an element that is a list itself is taken as sensitive. */
+        {
+            int i;
+            for (i = 0; i < 32 && CL_CONS_P(key); i++) {
+                CL_Cons *c = (CL_Cons *)CL_OBJ_TO_PTR(key);
+                if (CL_CONS_P(c->car) || gc_key_addr_sensitive(c->car, test))
+                    return 1;
+                key = c->cdr;
+            }
+            return 0;
+        }
     default:
         return 1;                 /* symbol, struct, instance, array, … */
     }

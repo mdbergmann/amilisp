@@ -19,6 +19,25 @@ static CL_Obj KW_LOCAL_NICKNAMES = CL_NIL;
 
 /* ---- Helpers ---- */
 
+/* Any string at all: simple (byte or wide), or a character vector with a fill
+ * pointer / :adjustable */
+#define NAME_STRING_P(obj) (CL_ANY_STRING_P(obj) || CL_STRING_VECTOR_P(obj))
+
+/* Package and symbol names are bytes: true when ARG (a character, or a wide
+ * or fill-pointered string) holds a character above #xFF.  Such a name must
+ * not be truncated, or it would match an unrelated one (U+0141 -> "A"). */
+static int name_exceeds_bytes(CL_Obj arg)
+{
+    uint32_t i, len;
+
+    if (CL_CHAR_P(arg)) return CL_CHAR_VAL(arg) > 0xFF;
+    if (!NAME_STRING_P(arg) || CL_STRING_P(arg)) return 0;
+    len = cl_string_length(arg);
+    for (i = 0; i < len; i++)
+        if (cl_string_char_at(arg, i) > 0xFF) return 1;
+    return 0;
+}
+
 /* Coerce argument to package leniently: NIL -> current package, package ->
  * itself, string/symbol -> cl_find_package (CL_NIL when no such package
  * exists — the caller decides whether that's an error).  Non-designator
@@ -38,6 +57,23 @@ static CL_Obj coerce_to_package_or_nil(CL_Obj arg)
         CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(arg);
         CL_String *name = (CL_String *)CL_OBJ_TO_PTR(sym->name);
         return cl_find_package(name->data, name->length);
+    }
+
+    /* The other string designators: a wide string (MAKE-ARRAY / SUBSEQ of
+     * :element-type CHARACTER), a string with a fill pointer, a character.
+     * Names are bytes here (see bi_intern), at most 255 of them. */
+    if (NAME_STRING_P(arg) || CL_CHAR_P(arg)) {
+        char buf[256];
+        uint32_t i, len;
+        if (name_exceeds_bytes(arg)) return CL_NIL;
+        if (CL_CHAR_P(arg)) {
+            buf[0] = (char)CL_CHAR_VAL(arg);
+            return cl_find_package(buf, 1);
+        }
+        len = cl_string_length(arg);
+        if (len > sizeof(buf)) return CL_NIL;
+        for (i = 0; i < len; i++) buf[i] = (char)cl_string_char_at(arg, i);
+        return cl_find_package(buf, len);
     }
 
     cl_error(CL_ERR_TYPE, "Not a package designator");
@@ -64,6 +100,32 @@ static CL_Obj coerce_to_package(CL_Obj arg)
     }
     cl_error(CL_ERR_GENERAL, "Package not found");
     return CL_NIL;
+}
+
+/* A name argument in the form get_name_str takes: any string that is not a
+ * plain byte string (wide, or with a fill pointer) and a character become a
+ * fresh byte string, everything else is returned as it is.  Allocates, so call
+ * it before taking pointers, and store the result in a rooted place. */
+static CL_Obj plain_name(CL_Obj arg)
+{
+    CL_Obj s;
+    uint32_t i, len;
+
+    if (name_exceeds_bytes(arg))
+        cl_error(CL_ERR_GENERAL,
+                 "Package name contains a character above #xFF");
+    if (CL_CHAR_P(arg)) {
+        char c = (char)CL_CHAR_VAL(arg);
+        return cl_make_string(&c, 1);
+    }
+    if (!NAME_STRING_P(arg) || CL_STRING_P(arg)) return arg;
+    len = cl_string_length(arg);
+    CL_GC_PROTECT(arg);
+    s = cl_make_string(NULL, len);
+    CL_GC_UNPROTECT(1);
+    for (i = 0; i < len; i++)
+        cl_string_set_char_at(s, i, cl_string_char_at(arg, i));
+    return s;
 }
 
 /* Get C string + length from a string or symbol name */
@@ -111,6 +173,7 @@ static CL_Obj bi_make_package(CL_Obj *args, int nargs)
     CL_Obj local_nicks = CL_NIL;
     int i;
 
+    args[0] = plain_name(args[0]);
     get_name_str(args[0], &name, &len);
 
     /* Check for existing package */
@@ -202,6 +265,8 @@ static CL_Obj bi_find_package(CL_Obj *args, int nargs)
 
     if (CL_PACKAGE_P(args[0])) return args[0];
 
+    if (name_exceeds_bytes(args[0])) return CL_NIL;
+    args[0] = plain_name(args[0]);
     get_name_str(args[0], &name, &len);
     return cl_find_package(name, len);
 }
@@ -220,7 +285,8 @@ static CL_Obj bi_pct_set_current_package(CL_Obj *args, int nargs)
     if (CL_PACKAGE_P(args[0])) {
         pkg = args[0];
     } else {
-        get_name_str(args[0], &name, &len);
+        args[0] = plain_name(args[0]);
+    get_name_str(args[0], &name, &len);
         pkg = cl_find_package(name, len);
         if (CL_NULL_P(pkg))
             cl_error(CL_ERR_GENERAL, "Package %.*s not found", (int)len, name);
@@ -268,6 +334,7 @@ static CL_Obj bi_rename_package(CL_Obj *args, int nargs)
      * CL_Package* captured before an allocation; re-derive from the
      * protected pkg handle at each store. */
     CL_GC_PROTECT(pkg);
+    args[1] = plain_name(args[1]);
     get_name_str(args[1], &new_name, &new_len);
     name_str = cl_make_string(new_name, new_len);
     ((CL_Package *)CL_OBJ_TO_PTR(pkg))->name = name_str;
@@ -302,7 +369,7 @@ static CL_Obj bi_export(CL_Obj *args, int nargs)
     CL_Obj symbols = args[0];
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
-    if (CL_SYMBOL_P(symbols) || CL_NULL_P(symbols)) {
+    if (CL_SYMBOL_P(symbols)) {   /* a bare NIL is the empty list */
         /* Single symbol */
         cl_export_symbol(symbols, pkg);
     } else {
@@ -332,7 +399,7 @@ static CL_Obj bi_unexport(CL_Obj *args, int nargs)
     CL_GC_PROTECT(symbols);
     CL_GC_PROTECT(pkg);
     cl_bindtab_materialize_all(pkg);
-    if (CL_SYMBOL_P(symbols) || CL_NULL_P(symbols)) {
+    if (CL_SYMBOL_P(symbols)) {   /* a bare NIL is the empty list */
         cl_unexport_symbol(symbols, pkg);
     } else {
         while (!CL_NULL_P(symbols)) {
@@ -350,7 +417,7 @@ static CL_Obj bi_import(CL_Obj *args, int nargs)
     CL_Obj symbols = args[0];
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
-    if (CL_SYMBOL_P(symbols) || CL_NULL_P(symbols)) {
+    if (CL_SYMBOL_P(symbols)) {   /* a bare NIL is the empty list */
         cl_import_symbol(symbols, pkg);
     } else {
         /* GC SAFETY: cl_import_symbol conses (package lists grow) — the cursor
@@ -443,6 +510,15 @@ static CL_Obj bi_find_symbol(CL_Obj *args, int nargs)
     int status;
     CL_Obj sym;
 
+    if (NAME_STRING_P(args[0])) {
+        if (name_exceeds_bytes(args[0])) {   /* no symbol has such a name */
+            cl_mv_count = 2;
+            cl_mv_values[0] = CL_NIL;
+            cl_mv_values[1] = CL_NIL;
+            return CL_NIL;
+        }
+        args[0] = plain_name(args[0]);
+    }
     if (!CL_STRING_P(args[0])) {
         cl_error(CL_ERR_TYPE, "FIND-SYMBOL: name must be a string");
         return CL_NIL;
@@ -549,7 +625,7 @@ static CL_Obj bi_unintern(CL_Obj *args, int nargs)
     CL_Obj sym = args[0];
     CL_Obj pkg_obj;
 
-    if (!CL_SYMBOL_P(sym)) {
+    if (!CL_SYMBOL_OR_NIL_P(sym)) {
         cl_error(CL_ERR_TYPE, "UNINTERN: not a symbol");
         return CL_NIL;
     }
@@ -717,6 +793,7 @@ static CL_Obj bi_add_package_local_nickname(CL_Obj *args, int nargs)
     uint32_t nick_len;
     CL_Obj nick_str, target_pkg, in_pkg;
 
+    args[0] = plain_name(args[0]);
     get_name_str(args[0], &nick_name, &nick_len);
     nick_str = cl_make_string(nick_name, nick_len);
     target_pkg = coerce_to_package(args[1]);
@@ -732,6 +809,7 @@ static CL_Obj bi_remove_package_local_nickname(CL_Obj *args, int nargs)
     uint32_t nick_len;
     CL_Obj from_pkg;
 
+    args[0] = plain_name(args[0]);
     get_name_str(args[0], &nick_name, &nick_len);
     from_pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
     cl_remove_package_local_nickname(nick_name, nick_len, from_pkg);
@@ -776,7 +854,7 @@ static void shadowing_import_one(CL_Obj sym, CL_Obj package)
 {
     CL_Obj cell, scell;
 
-    if (CL_NULL_P(sym)) return;     /* as IMPORT and EXPORT do */
+    if (CL_NULL_P(sym)) sym = SYM_NIL;   /* the tables hold the heap symbol */
     /* Both conses first: the linking runs under the package lock, where
      * nothing may allocate. */
     CL_GC_PROTECT(sym);
@@ -818,9 +896,22 @@ static CL_Obj bi_shadowing_import(CL_Obj *args, int nargs)
 static CL_Obj bi_package_shadowing_symbols(CL_Obj *args, int nargs)
 {
     CL_Obj pkg = coerce_to_package(args[0]);
-    CL_Package *p = (CL_Package *)CL_OBJ_TO_PTR(pkg);
+    CL_Obj list = ((CL_Package *)CL_OBJ_TO_PTR(pkg))->shadowing_symbols;
+    CL_Obj p, result = CL_NIL;
     (void)nargs;
-    return p->shadowing_symbols;
+
+    for (p = list; !CL_NULL_P(p); p = cl_cdr(p))
+        if (cl_car(p) == SYM_NIL) break;
+    if (CL_NULL_P(p)) return list;
+    /* The list holds NIL's heap symbol: hand out a copy with NIL itself. */
+    CL_GC_PROTECT(list);
+    CL_GC_PROTECT(result);
+    while (!CL_NULL_P(list)) {
+        result = cl_cons(cl_normalize_nil_symbol(cl_car(list)), result);
+        list = cl_cdr(list);
+    }
+    CL_GC_UNPROTECT(2);
+    return result;
 }
 
 /* (packagep object) => boolean */
@@ -841,6 +932,8 @@ static CL_Obj bi_find_all_symbols(CL_Obj *args, int nargs)
     CL_Obj nsym;
     (void)nargs;
 
+    if (name_exceeds_bytes(args[0])) return CL_NIL;
+    args[0] = plain_name(args[0]);
     get_name_str(args[0], &name, &len);
 
     CL_GC_PROTECT(result);
@@ -849,8 +942,12 @@ static CL_Obj bi_find_all_symbols(CL_Obj *args, int nargs)
     while (!CL_NULL_P(reg)) {
         CL_Obj entry = cl_car(reg);
         CL_Obj pkg = cl_cdr(entry);
-        CL_Obj sym = cl_package_find_symbol(name, len, pkg);
-        if (!CL_NULL_P(sym)) {
+        int status = 0;
+        CL_Obj sym;
+        /* NAME points into the heap: the cons below may have moved it. */
+        get_name_str(args[0], &name, &len);
+        sym = cl_find_symbol_with_status(name, len, pkg, &status);
+        if (status != 0) {
             /* Check for duplicate (symbol may be accessible in multiple packages) */
             CL_Obj scan = result;
             int found = 0;

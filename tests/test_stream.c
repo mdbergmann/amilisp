@@ -1808,19 +1808,24 @@ TEST(readtablep_non_readtable)
 
 TEST(get_macro_character_paren)
 {
-    /* ( is a terminating macro — fn should be NIL (built-in), non-term-p should be NIL */
-    CL_Obj result = cl_eval_string("(get-macro-character #\\()");
-    ASSERT(CL_NULL_P(result));
+    /* ( is a terminating macro — a function (CLHS), non-term-p NIL */
+    CL_Obj result = cl_eval_string(
+        "(multiple-value-bind (fn nt) (get-macro-character #\\()"
+        "  (list (functionp fn) nt))");
+    char buf[64];
+    cl_prin1_to_string(result, buf, sizeof(buf));
+    ASSERT_STR_EQ(buf, "(T NIL)");
 }
 
 TEST(get_macro_character_hash)
 {
     /* # is a non-terminating macro — check second value */
     CL_Obj result = cl_eval_string(
-        "(multiple-value-list (get-macro-character #\\#))");
+        "(multiple-value-bind (fn nt) (get-macro-character #\\#)"
+        "  (list (functionp fn) nt))");
     char buf[64];
     cl_prin1_to_string(result, buf, sizeof(buf));
-    ASSERT_STR_EQ(buf, "(NIL T)");
+    ASSERT_STR_EQ(buf, "(T T)");
 }
 
 TEST(get_macro_character_string)
@@ -1845,6 +1850,164 @@ TEST(get_macro_character_string)
         "  (funcall (get-macro-character #\\\") s #\\\"))");
     cl_prin1_to_string(r, buf, sizeof(buf));
     ASSERT_STR_EQ(buf, "\"hi\"");
+}
+
+/* Regression (2026-12-31, Coalton): reader macro characters above code 127,
+ * functions for the standard macro characters, macros that return no values,
+ * *READ-SUPPRESS* while a form is skipped, a NIL readtable argument,
+ * FILE-POSITION on a source stream; plus ADJUST-ARRAY and the package functions
+ * on every kind of string, and LOOP WHILE/UNTIL in front of FOR.
+ * (The FILE-POSITION cases are in test_gc_stress_regression.sh and the Amiga
+ * suite.) */
+TEST(reader_macros_coalton)
+{
+    static const char *const defs[] = {
+        "(defmacro rm-with (&body b) `(let ((*readtable* (copy-readtable nil))) ,@b))",
+        "(defvar *rm-hi* (code-char 163)) ; one byte in every build's strings",
+        "(defun rm-read (fmt &rest a) (read-from-string (apply #'format nil fmt a)))",
+        "(defun rm-std (c str) (with-input-from-string (s str) (list (multiple-value-list (funcall (get-macro-character c) s c)) (read s nil :eof))))",
+        "(defun rm-chars (s) (make-array (length s) :element-type 'character :initial-contents s))",
+        "(defun rm-fill (s) (make-array (length s) :element-type 'character :initial-contents s :fill-pointer t))",
+        "(defun rm-pkg (s) (if (eq (find-package s) (find-package \"CL\")) \"CL\" :no))"
+    };
+    static const struct { const char *name, *want, *form; } cases[] = {
+        { "hi set",
+          "'(t nil t)",
+          "(rm-with (let ((f (lambda (s c) (list c (read s t nil t))))) (list (set-macro-character *rm-hi* f) (get-macro-character *rm-hi* nil) (eq f (get-macro-character *rm-hi*)))))" },
+        { "hi read",
+          "(list 1 (list *rm-hi* 'x) 2)",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (list c (read s t nil t)))) (rm-read \"(1 ~Ax 2)\" *rm-hi*))" },
+        { "hi terminating",
+          "(list 'a (list *rm-hi* 'b))",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (list c (read s t nil t)))) (rm-read \"(a~Ab)\" *rm-hi*))" },
+        { "hi non-term",
+          "'(1 t)",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :m) t) (list (length (rm-read \"(a~Ab)\" *rm-hi*)) (nth-value 1 (get-macro-character *rm-hi*))))" },
+        { "hi copy isolated",
+          "'(:one :two nil)",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (let ((r2 (copy-readtable))) (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :two) nil r2) (list (rm-read \"~A\" *rm-hi*) (let ((*readtable* r2)) (rm-read \"~A\" *rm-hi*)) (get-macro-character *rm-hi* (copy-readtable nil)))))" },
+        { "hi reset",
+          "'(nil t)",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (set-syntax-from-char *rm-hi* #\\a) (list (get-macro-character *rm-hi*) (symbolp (rm-read \"~A\" *rm-hi*))))" },
+        { "hi from",
+          "t",
+          "(rm-with (set-macro-character *rm-hi* (lambda (s c) (declare (ignore s c)) :one)) (set-syntax-from-char #\\$ *rm-hi* *readtable* *readtable*) (eq :one (rm-read \"$\")))" },
+        { "hi dispatch",
+          "'((nil a) (7 b))",
+          "(rm-with (set-dispatch-macro-character #\\# *rm-hi* (lambda (s c n) (declare (ignore c)) (list n (read s t nil t)))) (list (rm-read \"#~Aa\" *rm-hi*) (rm-read \"#7~Ab\" *rm-hi*)))" },
+        { "std all",
+          "nil",
+          "(remove-if (lambda (c) (functionp (get-macro-character c))) (coerce \"()';\\\"`,#\" 'list))" },
+        { "std distinct",
+          "8",
+          "(length (remove-duplicates (map 'list #'get-macro-character \"()';\\\"`,#\")))" },
+        { "std nonterm",
+          "'(#\\#)",
+          "(remove-if-not (lambda (c) (nth-value 1 (get-macro-character c))) (coerce \"()';\\\"`,#\" 'list))" },
+        { "std (",
+          "'(((1 (2) x)) z)",
+          "(rm-std #\\( \"1 (2) x) z\")" },
+        { "std '",
+          "'(('a) z)",
+          "(rm-std #\\' \"a z\")" },
+        { "std ;",
+          "'(nil z)",
+          "(rm-std #\\; (format nil \"foo ( ~%z\"))" },
+        { "std # void",
+          "'(nil z)",
+          "(rm-std #\\# \"+(or) y z\")" },
+        { "std )",
+          ":err",
+          "(handler-case (rm-std #\\) \"\") (error () :err))" },
+        { "std bq",
+          "'(1 5 6 7)",
+          "(let ((x 5) (y '(6 7))) (declare (special x y)) (eval (car (car (rm-std #\\` \"(1 ,x ,@y)\")))))" },
+        { "std ( eof",
+          ":err",
+          "(handler-case (rm-std #\\( \"1 2\") (error () :err))" },
+        { "std not stream",
+          ":type",
+          "(handler-case (funcall (get-macro-character #\\() 5 #\\() (type-error () :type))" },
+        { "brackets",
+          "'(a (1 2) b)",
+          "(rm-with (set-macro-character #\\] (get-macro-character #\\))) (set-macro-character #\\[ (lambda (s c) (declare (ignore c)) (read-delimited-list #\\] s t))) (rm-read \"(a [1 2] b)\"))" },
+        { "alias quote",
+          "'(quote q)",
+          "(rm-with (set-macro-character #\\! (get-macro-character #\\')) (rm-read \"!q\"))" },
+        { "alias comment",
+          "'(1 2)",
+          "(rm-with (set-macro-character #\\! (get-macro-character #\\;)) (rm-read \"(1 !x )~%2)\"))" },
+        { "wrap (",
+          "'(:p (1 (:p (2))))",
+          "(rm-with (let ((o (get-macro-character #\\())) (set-macro-character #\\( (lambda (s c) (list :p (funcall o s c)))) (rm-read \"(1 (2))\")))" },
+        { "restore #",
+          "'(t #\\a)",
+          "(rm-with (set-macro-character #\\# (get-macro-character #\\#) t) (list (null (get-dispatch-macro-character #\\# #\\!)) (rm-read \"#\\\\a\")))" },
+        { "wrap labels",
+          "t",
+          "(rm-with (let ((o (get-macro-character #\\())) (set-macro-character #\\( (lambda (s c) (funcall o s c))) (let ((r (rm-read \"(#1=(a) #1# #:g #:g)\"))) (and (eq (first r) (second r)) (eq (third r) (fourth r))))))" },
+        { "void",
+          "'(1 2)",
+          "(rm-with (set-macro-character #\\! (lambda (s c) (declare (ignore c)) (read-char s) (values))) (rm-read \"(1 !x 2 !y)\"))" },
+        { "void dotted/quote",
+          "'((1 . 2) 'q)",
+          "(rm-with (set-macro-character #\\! (lambda (s c) (declare (ignore c)) (read-char s) (values))) (list (rm-read \"(1 . !x 2)\") (rm-read \"'!x q\")))" },
+        { "void dispatch",
+          "'(1 2)",
+          "(rm-with (set-dispatch-macro-character #\\# #\\; (lambda (s c n) (declare (ignore c n)) (read s t nil t) (values))) (rm-read \"(1 #;(x y) 2)\"))" },
+        { "nil value kept",
+          "'(1 nil 2)",
+          "(rm-with (set-macro-character #\\! (lambda (s c) (declare (ignore s c)) nil)) (rm-read \"(1 ! 2)\"))" },
+        { "skip binds *read-suppress*",
+          "'((1 2) (t nil))",
+          "(let ((seen nil)) (rm-with (set-macro-character #\\! (lambda (s c) (declare (ignore c)) (push *read-suppress* seen) (read s t nil t))) (list (list 1 (rm-read \"#+(or) !x !2\")) (reverse seen))))" },
+        { "error in skipped macro",
+          "'(:err (a b))",
+          "(rm-with (set-macro-character #\\! (lambda (s c) (declare (ignore s c)) (error \"x\"))) (list (handler-case (rm-read \"(#+(or) !x)\") (error () :err)) (rm-read \"(a b)\")))" },
+        { "nested feature",
+          "'((b) (b) (a b) (b) (c))",
+          "(list (rm-read \"(#+(or) #+(and) a b)\") (rm-read \"(#+(or) #-(or) a b)\") (rm-read \"(#+(and) #+(and) a b)\") (rm-read \"(#+(or) #+(or) z a b)\") (rm-read \"(#+(or) #+(and) (a #+(or) b) c)\"))" },
+        { "nil = standard readtable",
+          "'(nil t :upcase)",
+          "(rm-with (setf (readtable-case *readtable*) :preserve) (set-macro-character #\\! (lambda (s c) (declare (ignore s c)) 1)) (list (get-macro-character #\\! nil) (null (get-macro-character #\\! (copy-readtable nil))) (readtable-case (copy-readtable nil))))" },
+        { "adjust",
+          "'(\"abcxx\" \"ab\" \"aXX\" t)",
+          "(list (adjust-array (rm-chars \"abc\") 5 :initial-element #\\x) (adjust-array \"abc\" 2) (adjust-array (rm-chars \"a\") '(3) :initial-element #\\X) (let* ((s (rm-chars \"abcdefghij\")) (r (adjust-array s 20))) (setf (aref r 19) #\\z) (and (= 20 (length r)) (stringp r) (string= s r :end2 10) (= 10 (length s)))))" },
+        { "adjust errs",
+          "'(:e :e :e)",
+          "(list (handler-case (adjust-array \"a\" 2 :initial-element 5) (type-error () :e)) (handler-case (adjust-array \"a\" 2 :fill-pointer 1) (error () :e)) (handler-case (adjust-array \"a\" -1) (type-error () :e)))" },
+        { "names",
+          "t",
+          "(let ((cl (find-package \"CL\"))) (and (eq cl (find-package (rm-chars \"CL\"))) (eq cl (find-package (rm-fill \"CL\"))) (null (find-package (rm-chars \"NO-SUCH\"))) (eq 'car (find-symbol (rm-chars \"CAR\") (rm-chars \"CL\"))) (eq 'car (find-symbol (rm-fill \"CAR\") cl)) (eq 'car (intern \"CAR\" (rm-chars \"CL\"))) (null (find-package #\\Q))))" },
+        { "make/rename",
+          "'(\"WPA\" \"WPB\" nil)",
+          "(let ((p (make-package (rm-chars \"WPA\") :use nil))) (list (package-name p) (package-name (rename-package p (rm-chars \"WPB\"))) (progn (delete-package (rm-chars \"WPB\")) (find-package \"WPB\"))))" },
+        { "make-symbol",
+          "'(\"CL\" t \"ab\")",
+          "(list (rm-pkg (make-symbol (rm-chars \"CL\"))) (string= (rm-chars \"ab\") (make-symbol (rm-chars \"ab\"))) (symbol-name (make-symbol (rm-chars \"ab\"))))" },
+        { "std # vector",
+          "'(1 2)",
+          "(coerce (first (first (rm-std #\\# \"(1 2) z\"))) 'list)" },
+        { "loop while before for",
+          "'((3 2 1) (1 2 3))",
+          "(list (let ((l (list 1 2 3)) (r nil)) (loop while l for c = (progn (assert l) (car l)) do (push c r) (setf l (cdr l))) r) (loop for i from 0 while (< i 3) for x = (aref (vector 1 2 3) i) collect x))" },
+        { "loop until before for",
+          "'((0 1) (1 2))",
+          "(loop for i from 0 until (= i 2) for x in (list 1 2 3) collect (list i x))" },
+        { "loop while after do",
+          "'((1 2) 3)",
+          "(let ((k 0)) (list (loop for i from 1 do (incf k) while (< i 3) collect i) k))" }
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(defs) / sizeof(defs[0]); i++)
+        cl_eval_string(defs[i]);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char src[1200], got[256];
+        snprintf(src, sizeof(src), "(let ((g %s)) (if (equal g %s) :ok (list \"%s\" g)))",
+                 cases[i].form, cases[i].want, cases[i].name);
+        cl_prin1_to_string(cl_eval_string(src), got, sizeof(got));
+        ASSERT_STR_EQ(got, ":OK");
+    }
 }
 
 TEST(set_macro_character_excl)
@@ -5326,6 +5489,7 @@ int main(void)
     RUN(get_macro_character_paren);
     RUN(get_macro_character_hash);
     RUN(get_macro_character_string);
+    RUN(reader_macros_coalton);
     RUN(set_macro_character_excl);
     RUN(copy_readtable_preserves);
     RUN(compile_nil_lambda);

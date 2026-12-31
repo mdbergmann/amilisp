@@ -81,6 +81,14 @@ CL_Obj cl_normalize_nil_symbol(CL_Obj sym)
 
 #define normalize_nil(sym) cl_normalize_nil_symbol(sym)
 
+/* The reverse, for a symbol handed in from outside: the package tables hold
+ * the heap symbol, so NIL must be SYM_NIL before it is linked or looked up.
+ * (CL_NIL stays CL_NIL until the symbol table is up.) */
+static CL_Obj denormalize_nil(CL_Obj sym)
+{
+    return CL_NULL_P(sym) ? SYM_NIL : sym;
+}
+
 /* Search a single package's own symbol table (no use-list).
  * Returns CL_UNBOUND when not found — distinct from CL_NIL because the
  * symbol NIL itself is interned in COMMON-LISP, so a CL_NIL return would
@@ -161,6 +169,7 @@ int cl_package_exported_p_nolock(CL_Obj sym, CL_Obj package)
 int cl_symbol_external_p(CL_Obj sym, CL_Obj package)
 {
     int r;
+    sym = denormalize_nil(sym);
     if (CL_NULL_P(sym) || CL_NULL_P(package)) return 0;
     pkg_lock_read();
     r = exported_p_nolock(sym, package);
@@ -614,6 +623,7 @@ void cl_export_symbol(CL_Obj sym, CL_Obj package)
     CL_Obj cell_import, cell_export, buckets = CL_NIL;
     int conflict;
     int need_buckets;
+    sym = denormalize_nil(sym);
     if (CL_NULL_P(sym)) return;
     /* A lazy package (binding table attached) about to IMPORT a symbol
      * that is not present: the import could silently shadow a table name
@@ -767,6 +777,7 @@ int cl_package_remove_symbol_nolock(CL_Obj sym, CL_Obj package)
 int cl_package_unintern_symbol(CL_Obj sym, CL_Obj package)
 {
     int removed;
+    sym = denormalize_nil(sym);
     pkg_lock_write();
     removed = cl_package_remove_symbol_nolock(sym, package);
     pkg_unlock();
@@ -809,6 +820,7 @@ void cl_package_shadowing_import_cells(CL_Obj sym, CL_Obj package,
 
 void cl_unexport_symbol(CL_Obj sym, CL_Obj package)
 {
+    sym = denormalize_nil(sym);
     if (CL_NULL_P(sym)) return;
     pkg_lock_write();
     cl_unexport_symbol_nolock(sym, package);
@@ -819,6 +831,7 @@ void cl_import_symbol(CL_Obj sym, CL_Obj package)
 {
     CL_Obj cell;
     int conflict;
+    sym = denormalize_nil(sym);
     if (CL_NULL_P(sym)) return;
     /* Importing into a lazy package: the imported symbol could shadow a
      * not-yet-built table name — flip eager so the conflict check below
@@ -1233,7 +1246,8 @@ static const char *const clos_internal_names[] = {
     "+STANDARD-CLASS-SLOT-LAYOUT+",
     "%ACCESSIBLE-SYMBOLS",
     "%ACCESSOR-READER-BODY", "%ACCESSOR-WRITER-BODY",
-    "%ADD-METHOD-TO-GF", "%APROPOS-PACKAGE", "%ASSIGN-SLOT-LOCATIONS",
+    "%ADD-METHOD-TO-GF", "%ALLOCATE-CONDITION", "%APROPOS-PACKAGE",
+    "%ASSIGN-SLOT-LOCATIONS",
     "%BOA-PATCH-DEFAULTS", "%BODY-SIMPLE-PRIMARY-P",
     "%CNM-CHAIN", "%CNM-INVOKE",
     "%BUILD-DISCRIMINATING-FUNCTION",
@@ -1245,6 +1259,7 @@ static const char *const clos_internal_names[] = {
     "%CLASS-OF", "%CLONE-METHOD-COMBINATION", "%CLOS-TRACE",
     "%COMPUTE-APPLICABLE-METHODS",
     "%COMPUTE-BUILTIN-CPL", "%COMPUTE-CLASS-PRECEDENCE-LIST",
+    "%CONDITION-CLASS-P",
     "%COMPUTE-DEFAULT-INITARGS-DEFAULT",
     "%COMPUTE-EFFECTIVE-SLOT-DEFINITION-DEFAULT",
     "%COMPUTE-EFFECTIVE-SLOTS",

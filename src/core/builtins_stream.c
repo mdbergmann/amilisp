@@ -1190,6 +1190,20 @@ static CL_Obj bi_open(CL_Obj *args, int n)
     return stream;
 }
 
+/* Bytes a pushed-back char (PEEK-CHAR/UNREAD-CHAR) took in the file: the
+ * stream has moved past them although the next READ-CHAR serves the char
+ * again, so they do not count for FILE-POSITION. */
+static uint32_t unread_char_bytes(const CL_Stream *st)
+{
+    int32_t ch = st->unread_char;
+    if (ch == -1) return 0;
+#ifdef CL_WIDE_STRINGS
+    if (!(st->flags & CL_STREAM_FLAG_LATIN1))
+        return ch < 0x80 ? 1 : ch < 0x800 ? 2 : ch < 0x10000 ? 3 : 4;
+#endif
+    return 1;
+}
+
 /* (file-position stream &optional position) => position or T/NIL */
 static CL_Obj bi_file_position(CL_Obj *args, int n)
 {
@@ -1235,6 +1249,33 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
             return CL_MAKE_FIXNUM(pos);
         }
     }
+    if (st->stream_type == CL_STREAM_CBUF) {
+        /* The source stream of LOAD / COMPILE-FILE: a file read into memory,
+         * so positions are byte offsets, as for a file stream. */
+        if (n > 1 && !CL_NULL_P(args[1])) {
+            uint32_t newpos;
+            if (args[1] == KW_START)
+                newpos = 0;
+            else if (args[1] == KW_END)
+                newpos = st->out_buf_len;
+            else if (CL_FIXNUM_P(args[1]) && CL_FIXNUM_VAL(args[1]) >= 0)
+                newpos = (uint32_t)CL_FIXNUM_VAL(args[1]);
+            else
+                cl_signal_type_error(args[1],
+                                     "(OR (INTEGER 0 *) (MEMBER :START :END))",
+                                     "FILE-POSITION");
+            if (newpos > st->out_buf_len) return CL_NIL;
+            st->position = newpos;
+            st->unread_char = -1;
+            st->flags &= ~(uint32_t)CL_STREAM_FLAG_EOF;
+            return CL_T;
+        }
+        {
+            uint32_t pos = st->position;
+            uint32_t back = unread_char_bytes(st);
+            return CL_MAKE_FIXNUM((int32_t)(pos > back ? pos - back : 0));
+        }
+    }
     if (st->stream_type != CL_STREAM_FILE)
         return CL_NIL;
     if (n > 1 && !CL_NULL_P(args[1])) {
@@ -1275,8 +1316,10 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
                                  "(OR (INTEGER 0 *) (MEMBER :START :END))",
                                  "FILE-POSITION");
         }
-        return platform_file_set_position((PlatformFile)st->handle_id, pos) == 0
-            ? CL_T : CL_NIL;
+        if (platform_file_set_position((PlatformFile)st->handle_id, pos) != 0)
+            return CL_NIL;
+        st->unread_char = -1;   /* belongs to the old position */
+        return CL_T;
     }
     /* Get position — positions past CL_FIXNUM_MAX must come back as a
      * bignum, not silently truncated by the fixnum tag shift (files past
@@ -1284,6 +1327,8 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
     {
         long pos = platform_file_position((PlatformFile)st->handle_id);
         if (pos < 0) return CL_NIL;
+        pos -= (long)unread_char_bytes(st);
+        if (pos < 0) pos = 0;
         if (pos > (long)CL_FIXNUM_MAX)
             return cl_bignum_from_uint32((uint32_t)pos);
         return CL_MAKE_FIXNUM((int32_t)pos);
@@ -1299,6 +1344,8 @@ static CL_Obj bi_file_length(CL_Obj *args, int n)
     if (!CL_STREAM_P(args[0]))
         cl_error(CL_ERR_TYPE, "FILE-LENGTH: not a stream");
     st = (CL_Stream *)CL_OBJ_TO_PTR(args[0]);
+    if (st->stream_type == CL_STREAM_CBUF)
+        return CL_MAKE_FIXNUM((int32_t)st->out_buf_len);
     if (st->stream_type != CL_STREAM_FILE)
         return CL_NIL;
     cur = platform_file_position((PlatformFile)st->handle_id);
@@ -1583,7 +1630,8 @@ static CL_Obj bi_directory_namestring(CL_Obj *args, int n)
 
 /* --- Readtable helpers --- */
 
-/* Resolve readtable argument: fixnum index or NIL (= current) */
+/* Resolve the readtable argument of a function that MODIFIES the readtable:
+ * fixnum index; absent or NIL = current */
 static int resolve_readtable_idx(CL_Obj *args, int n, int arg_idx)
 {
     if (arg_idx < n && !CL_NULL_P(args[arg_idx])) {
@@ -1606,6 +1654,16 @@ static int resolve_readtable_idx(CL_Obj *args, int n, int arg_idx)
     return 1; /* fallback */
 }
 
+/* The same for a function that only READS one: an explicit NIL designates the
+ * standard readtable (CLHS glossary, "readtable designator"), so that
+ * (copy-readtable nil) is a fresh standard one whatever is current. */
+static int resolve_source_readtable_idx(CL_Obj *args, int n, int arg_idx)
+{
+    if (arg_idx < n && CL_NULL_P(args[arg_idx]))
+        return 0;
+    return resolve_readtable_idx(args, n, arg_idx);
+}
+
 /* (readtablep obj) => T or NIL */
 static CL_Obj bi_readtablep(CL_Obj *args, int n)
 {
@@ -1619,13 +1677,6 @@ static CL_Obj bi_readtablep(CL_Obj *args, int n)
     return CL_NIL;
 }
 
-/* Callable wrapper for the built-in #\" string reader, returned by
- * GET-MACRO-CHARACTER so libraries that grab and re-dispatch the standard
- * string reader (e.g. pythonic-string-reader) get a real function instead of
- * NIL.  Registered as AMILISP's %READ-STANDARD-STRING; kept here so
- * GET-MACRO-CHARACTER can hand it back.  GC-rooted in cl_builtins_stream_init. */
-static CL_Obj standard_string_reader_fn = CL_NIL;
-
 /* (%read-standard-string stream char) => string
  * Reads a "..." string from STREAM with the opening quote already consumed,
  * matching the standard macro-character protocol (the CHAR arg is ignored). */
@@ -1635,32 +1686,77 @@ static CL_Obj bi_read_standard_string(CL_Obj *args, int n)
     return cl_read_standard_string_from_stream(args[0]);
 }
 
+/* The standard macro characters are read inline in C (their macro_fn is NIL),
+ * but GET-MACRO-CHARACTER must hand out a function for each: a readtable that
+ * wraps the standard ( or ` calls it, and
+ *   (set-macro-character #\\] (get-macro-character #\\)))
+ * installs it under another character.  Hence one function per character: what
+ * it does must not depend on the char argument it is called with. */
+static CL_Obj read_standard_macro(CL_Obj stream, int ch)
+{
+    if (!CL_STREAM_P(stream))
+        cl_signal_type_error(stream, "STREAM", "standard reader macro function");
+    return cl_read_standard_macro_from_stream(stream, ch);
+}
+#define STD_READER_MACRO(cname, ch) \
+    static CL_Obj cname(CL_Obj *args, int n) \
+    { CL_UNUSED(n); return read_standard_macro(args[0], ch); }
+STD_READER_MACRO(bi_read_standard_open_paren,  '(')
+STD_READER_MACRO(bi_read_standard_close_paren, ')')
+STD_READER_MACRO(bi_read_standard_quote,       '\'')
+STD_READER_MACRO(bi_read_standard_comment,     ';')
+STD_READER_MACRO(bi_read_standard_backquote,   '`')
+STD_READER_MACRO(bi_read_standard_comma,       ',')
+STD_READER_MACRO(bi_read_standard_dispatch,    '#')
+
+static const struct {
+    char ch;
+    const char *name;
+    CL_CFunc fn;
+} std_macros[] = {
+    { '"',  "%READ-STANDARD-STRING",      bi_read_standard_string },
+    { '(',  "%READ-STANDARD-OPEN-PAREN",  bi_read_standard_open_paren },
+    { ')',  "%READ-STANDARD-CLOSE-PAREN", bi_read_standard_close_paren },
+    { '\'', "%READ-STANDARD-QUOTE",       bi_read_standard_quote },
+    { ';',  "%READ-STANDARD-COMMENT",     bi_read_standard_comment },
+    { '`',  "%READ-STANDARD-BACKQUOTE",   bi_read_standard_backquote },
+    { ',',  "%READ-STANDARD-COMMA",       bi_read_standard_comma },
+    { '#',  "%READ-STANDARD-DISPATCH",    bi_read_standard_dispatch }
+};
+#define N_STD_MACROS ((int)(sizeof(std_macros) / sizeof(std_macros[0])))
+static CL_Obj std_macro_fns[sizeof(std_macros) / sizeof(std_macros[0])];
+
+/* The function behind standard macro character ch, or NIL. */
+static CL_Obj std_macro_fn(int ch)
+{
+    int i;
+    for (i = 0; i < N_STD_MACROS; i++)
+        if (std_macros[i].ch == ch) return std_macro_fns[i];
+    return CL_NIL;
+}
+
 /* (get-macro-character char &optional readtable) => fn, non-terminating-p */
 static CL_Obj bi_get_macro_character(CL_Obj *args, int n)
 {
     int ch, rt_idx;
     CL_Readtable *rt;
+    uint8_t syn;
 
     if (!CL_CHAR_P(args[0]))
         cl_error(CL_ERR_TYPE, "GET-MACRO-CHARACTER: first argument must be a character");
     ch = CL_CHAR_VAL(args[0]);
-    rt_idx = resolve_readtable_idx(args, n, 1);
+    rt_idx = resolve_source_readtable_idx(args, n, 1);
     rt = cl_readtable_get(rt_idx);
 
-    if (ch >= 0 && ch < CL_RT_CHARS &&
-        (rt->syntax[ch] == CL_CHAR_TERM_MACRO ||
-         rt->syntax[ch] == CL_CHAR_NONTERM_MACRO)) {
-        /* Return 2 values: function, non-terminating-p.  Built-in macro chars
-         * are read inline in C, so macro_fn[ch] is NIL — but a caller that
-         * grabs the standard reader expects a callable (pythonic-string-reader
-         * funcalls the result).  Hand back the %READ-STANDARD-STRING wrapper
-         * for #\" so that protocol works. */
-        CL_Obj fn = rt->macro_fn[ch];
-        if (CL_NULL_P(fn) && ch == '"')
-            fn = standard_string_reader_fn;
+    syn = cl_readtable_syntax(rt, ch);
+    if (syn == CL_CHAR_TERM_MACRO || syn == CL_CHAR_NONTERM_MACRO) {
+        /* Return 2 values: function, non-terminating-p. */
+        CL_Obj fn = cl_readtable_macro_fn(rt, ch);
+        if (CL_NULL_P(fn))
+            fn = std_macro_fn(ch);
         cl_mv_count = 2;
         cl_mv_values[0] = fn;
-        cl_mv_values[1] = (rt->syntax[ch] == CL_CHAR_NONTERM_MACRO) ? CL_T : CL_NIL;
+        cl_mv_values[1] = (syn == CL_CHAR_NONTERM_MACRO) ? CL_T : CL_NIL;
         return fn;
     }
     cl_mv_count = 2;
@@ -1673,25 +1769,26 @@ static CL_Obj bi_get_macro_character(CL_Obj *args, int n)
 static CL_Obj bi_set_macro_character(CL_Obj *args, int n)
 {
     int ch, rt_idx;
-    CL_Readtable *rt;
+    CL_Obj fn;
     int non_term = 0;
 
     if (!CL_CHAR_P(args[0]))
         cl_error(CL_ERR_TYPE, "SET-MACRO-CHARACTER: first argument must be a character");
     ch = CL_CHAR_VAL(args[0]);
-    if (ch < 0 || ch >= CL_RT_CHARS)
-        cl_error(CL_ERR_TYPE, "SET-MACRO-CHARACTER: character out of range");
 
     /* args[1] = function */
     if (n > 2 && !CL_NULL_P(args[2]))
         non_term = 1;
     rt_idx = resolve_readtable_idx(args, n, 3);
-    rt = cl_readtable_get(rt_idx);
 
-    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
-    rt->syntax[ch] = non_term ? CL_CHAR_NONTERM_MACRO : CL_CHAR_TERM_MACRO;
-    rt->macro_fn[ch] = args[1];
-    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
+    /* A standard function put back on its own character restores the built-in:
+     * recorded as such, so # is a dispatching macro character again. */
+    fn = args[1];
+    if (!CL_NULL_P(fn) && fn == std_macro_fn(ch))
+        fn = CL_NIL;
+    cl_readtable_set_macro(rt_idx, ch,
+                           non_term ? CL_CHAR_NONTERM_MACRO : CL_CHAR_TERM_MACRO,
+                           fn);
     return CL_T;
 }
 
@@ -1724,22 +1821,14 @@ static CL_Obj bi_make_dispatch_macro_character(CL_Obj *args, int n)
 static CL_Obj bi_set_dispatch_macro_character(CL_Obj *args, int n)
 {
     int sub_ch, rt_idx;
-    CL_Readtable *rt;
 
     if (!CL_CHAR_P(args[0]))
         cl_error(CL_ERR_TYPE, "SET-DISPATCH-MACRO-CHARACTER: disp-char must be a character");
     if (!CL_CHAR_P(args[1]))
         cl_error(CL_ERR_TYPE, "SET-DISPATCH-MACRO-CHARACTER: sub-char must be a character");
     sub_ch = CL_CHAR_VAL(args[1]);
-    if (sub_ch < 0 || sub_ch >= CL_RT_CHARS)
-        cl_error(CL_ERR_TYPE, "SET-DISPATCH-MACRO-CHARACTER: sub-char out of range");
-
     rt_idx = resolve_readtable_idx(args, n, 3);
-    rt = cl_readtable_get(rt_idx);
-
-    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
-    rt->dispatch_fn[sub_ch] = args[2]; /* fn */
-    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
+    cl_readtable_set_dispatch(rt_idx, sub_ch, args[2]);
     return CL_T;
 }
 
@@ -1758,7 +1847,7 @@ static CL_Obj bi_get_dispatch_macro_character(CL_Obj *args, int n)
     disp_ch = CL_CHAR_VAL(args[0]);
     sub_ch = CL_CHAR_VAL(args[1]);
 
-    rt_idx = resolve_readtable_idx(args, n, 2);
+    rt_idx = resolve_source_readtable_idx(args, n, 2);
     rt = cl_readtable_get(rt_idx);
 
     /* CLHS get-dispatch-macro-character: signal an error if disp-char is not a
@@ -1778,9 +1867,7 @@ static CL_Obj bi_get_dispatch_macro_character(CL_Obj *args, int n)
                  "GET-DISPATCH-MACRO-CHARACTER: %c is not a dispatching macro character",
                  (disp_ch >= 32 && disp_ch < 127) ? disp_ch : '?');
 
-    if (sub_ch < 0 || sub_ch >= CL_RT_CHARS)
-        return CL_NIL;
-    return rt->dispatch_fn[sub_ch];
+    return cl_readtable_dispatch_fn(rt, sub_ch);
 }
 
 /* (copy-readtable &optional from-readtable to-readtable) => readtable */
@@ -1789,7 +1876,7 @@ static CL_Obj bi_copy_readtable(CL_Obj *args, int n)
     int from_idx, to_idx, result;
 
     /* from: default = current readtable */
-    from_idx = resolve_readtable_idx(args, n, 0);
+    from_idx = resolve_source_readtable_idx(args, n, 0);
 
     /* to: NIL = allocate new, or fixnum index */
     if (n > 1 && !CL_NULL_P(args[1])) {
@@ -1809,7 +1896,7 @@ static CL_Obj bi_copy_readtable(CL_Obj *args, int n)
 /* (readtable-case &optional readtable) => keyword */
 static CL_Obj bi_readtable_case(CL_Obj *args, int n)
 {
-    int rt_idx = resolve_readtable_idx(args, n, 0);
+    int rt_idx = resolve_source_readtable_idx(args, n, 0);
     CL_Readtable *rt = cl_readtable_get(rt_idx);
     switch (rt->case_mode) {
         case CL_RT_CASE_UPCASE:   return cl_intern_keyword("UPCASE", 6);
@@ -1855,7 +1942,7 @@ static CL_Obj bi_setf_readtable_case(CL_Obj *args, int n)
 static CL_Obj bi_set_syntax_from_char(CL_Obj *args, int n)
 {
     int to_ch, from_ch, to_idx, from_idx = 0;
-    CL_Readtable *to_rt, *from_rt;
+    CL_Readtable *from_rt;
 
     if (!CL_CHAR_P(args[0]))
         cl_error(CL_ERR_TYPE, "SET-SYNTAX-FROM-CHAR: to-char must be a character");
@@ -1864,11 +1951,6 @@ static CL_Obj bi_set_syntax_from_char(CL_Obj *args, int n)
 
     to_ch = CL_CHAR_VAL(args[0]);
     from_ch = CL_CHAR_VAL(args[1]);
-
-    if (to_ch < 0 || to_ch >= CL_RT_CHARS)
-        cl_error(CL_ERR_TYPE, "SET-SYNTAX-FROM-CHAR: to-char out of range");
-    if (from_ch < 0 || from_ch >= CL_RT_CHARS)
-        cl_error(CL_ERR_TYPE, "SET-SYNTAX-FROM-CHAR: from-char out of range");
 
     /* to-readtable: NIL = current readtable */
     to_idx = resolve_readtable_idx(args, n, 2);
@@ -1886,17 +1968,11 @@ static CL_Obj bi_set_syntax_from_char(CL_Obj *args, int n)
         from_idx = 0; /* standard readtable */
     }
 
-    to_rt = cl_readtable_get(to_idx);
+    /* Copy syntax type and reader macro function */
     from_rt = cl_readtable_get(from_idx);
-
-    if (CL_MT()) platform_rwlock_wrlock(cl_readtable_rwlock);
-    /* Copy syntax type */
-    to_rt->syntax[to_ch] = from_rt->syntax[from_ch];
-
-    /* Copy reader macro function */
-    to_rt->macro_fn[to_ch] = from_rt->macro_fn[from_ch];
-    if (CL_MT()) platform_rwlock_unlock(cl_readtable_rwlock);
-
+    cl_readtable_set_macro(to_idx, to_ch,
+                           cl_readtable_syntax(from_rt, from_ch),
+                           cl_readtable_macro_fn(from_rt, from_ch));
     return CL_T;
 }
 
@@ -2186,7 +2262,11 @@ void cl_builtins_stream_init(void)
     cl_gc_register_root(&KW_EXTERNAL_FORMAT);
     cl_gc_register_root(&KW_LATIN_1);
     cl_gc_register_root(&KW_STREAM_DEFAULT);
-    cl_gc_register_root(&standard_string_reader_fn);
+    {
+        int i;
+        for (i = 0; i < N_STD_MACROS; i++)
+            cl_gc_register_root(&std_macro_fns[i]);
+    }
 
     /* Pre-intern keyword symbols */
     KW_START   = cl_intern_keyword("START", 5);
@@ -2286,18 +2366,20 @@ void cl_builtins_stream_init(void)
     /* Step 12: Readtable */
     defun("READTABLEP", bi_readtablep, 1, 1);
     defun("GET-MACRO-CHARACTER", bi_get_macro_character, 1, 2);
-    /* Callable backing GET-MACRO-CHARACTER's result for the built-in #\".
-     * Registered through cl_register_builtin (not a bare cl_make_function)
+    /* Callables behind GET-MACRO-CHARACTER's result for the standard macro
+     * characters.  Registered through cl_register_builtin (not a bare cl_make_function)
      * so the image-relink registry can resolve it by name after a restore. */
     {
-        CL_Obj ssr_sym;
-        cl_register_builtin("%READ-STANDARD-STRING", bi_read_standard_string,
-                            2, 2, cl_package_amilisp);
-        ssr_sym = cl_intern_in("%READ-STANDARD-STRING",
-                               (uint32_t)strlen("%READ-STANDARD-STRING"),
+        int i;
+        for (i = 0; i < N_STD_MACROS; i++) {
+            const char *name = std_macros[i].name;
+            CL_Obj sym;
+            cl_register_builtin(name, std_macros[i].fn, 2, 2,
+                                cl_package_amilisp);
+            sym = cl_intern_in(name, (uint32_t)strlen(name),
                                cl_package_amilisp);
-        standard_string_reader_fn =
-            ((CL_Symbol *)CL_OBJ_TO_PTR(ssr_sym))->function;
+            std_macro_fns[i] = ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->function;
+        }
     }
     defun("SET-MACRO-CHARACTER", bi_set_macro_character, 2, 4);
     defun("MAKE-DISPATCH-MACRO-CHARACTER", bi_make_dispatch_macro_character, 1, 3);

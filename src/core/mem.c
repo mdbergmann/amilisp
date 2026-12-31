@@ -398,6 +398,7 @@ int cl_mem_try_init(uint32_t heap_size)
         for (rt = 0; rt < CL_RT_POOL_SIZE; rt++) {
             if (!(cl_readtable_alloc_mask & (1u << rt)))
                 continue;
+            cl_readtable_pool[rt].high = CL_NIL;
             for (ch = 0; ch < CL_RT_CHARS; ch++) {
                 cl_readtable_pool[rt].macro_fn[ch] = CL_NIL;
                 cl_readtable_pool[rt].dispatch_fn[ch] = CL_NIL;

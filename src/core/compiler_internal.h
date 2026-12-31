@@ -32,7 +32,6 @@
  * raises a clean error on overflow rather than corrupting the adjacent
  * block_count field via OOB write. */
 #define CL_MAX_BLOCKS 256
-#define CL_MAX_BLOCK_PATCHES 16
 /* Tagbodies and outer-tag tables don't see the same nesting depth in
  * practice (real programs rarely nest tagbody more than a few levels),
  * so they keep tighter limits to avoid bloating CL_Compiler size. */
@@ -118,17 +117,15 @@ typedef struct {
 
 typedef struct {
     CL_Obj tag;
-    int exit_patches[CL_MAX_BLOCK_PATCHES];
-    int n_patches;
+    int exit_chain;       /* pending local RETURN-FROM jumps (cl_emit_jump_chain) */
+    int exit_stale_chain; /* those whose MV state was stale: the postlude routes
+                           * just these through an OP_MV_RESET */
     int result_slot;  /* local slot where return value is stored */
     int uses_nlx;     /* 1 if NLX-based (compile_block), 0 if local-jump (loop forms) */
     int dyn_depth;    /* special binding depth at block entry (for local-jump unwinding) */
     /* Merge of c->mv_state over every local-jump RETURN-FROM exit into this
-     * block; the block's postlude merges it with the fall-through path's.
-     * exit_stale_mask marks which exit_patches[] entries were stale, so the
-     * postlude can route just those through an OP_MV_RESET. */
+     * block; the block's postlude merges it with the fall-through path's. */
     int mv_state;
-    uint32_t exit_stale_mask;
 } CL_BlockInfo;
 
 /* Tagbody tracking for go */
@@ -137,8 +134,7 @@ typedef struct {
 typedef struct {
     CL_Obj tag;
     int code_pos;          /* bytecode offset, -1 if forward */
-    int forward_patches[CL_MAX_BLOCK_PATCHES];
-    int n_forward;
+    int forward_chain;     /* pending forward GOs (cl_emit_jump_chain) */
 } CL_TagInfo;
 
 typedef struct {
@@ -389,10 +385,6 @@ int cl_mv_merge(int a, int b);
  * ANY_STALE and MERGED are accumulated by the caller over all arms. */
 void cl_mv_close_join(CL_Compiler *c, int ok_chain, int stale_chain,
                       int any_stale, int merged);
-/* Same, for a join fed by an explicit patch array (local-jump BLOCK / loop
- * exits); bit i of STALE_MASK marks patches[i] as a stale arm. */
-void cl_mv_close_patch_join(CL_Compiler *c, const int *patches, int n,
-                            uint32_t stale_mask, int merged);
 
 /* Pending-jump chain threaded through the operand placeholders (see
  * compiler.c).  Chain heads start at CL_JUMP_CHAIN_END; cl_emit_jump_chain
@@ -482,6 +474,8 @@ void compile_defmacro(CL_Compiler *c, CL_Obj form);
 CL_Obj defmacro_gensym(void);
 int defmacro_is_ll_keyword(CL_Obj param);
 int defmacro_needs_destructuring(CL_Obj ll);
+int defmacro_needs_full_destructuring(CL_Obj ll);
+void defmacro_full_destructuring(CL_Obj *ll, CL_Obj *body);
 void compile_declaim(CL_Compiler *c, CL_Obj form);
 /* Trampoline-aware. */
 CL_Obj compile_locally(CL_Compiler *c, CL_Obj form);

@@ -1,6 +1,7 @@
 #include "printer.h"
 #include "symbol.h"
 #include "package.h"
+#include "readtable.h"
 #include "mem.h"
 #include "bignum.h"
 #include "ratio.h"
@@ -611,6 +612,22 @@ static int circle_check(CL_Obj obj)
     return 0;
 }
 
+/* Write a symbol name held in C memory.  Its bytes are character codes, not
+ * UTF-8, so one above 127 has to go through out_char, which encodes it for
+ * the destination; out_str would copy it raw. */
+static void out_name_chars(const char *name)
+{
+    const char *p;
+    for (p = name; *p; p++)
+        if ((unsigned char)*p > 0x7F) break;
+    if (!*p) {
+        out_str(name);
+        return;
+    }
+    for (p = name; *p; p++)
+        out_char((unsigned char)*p);
+}
+
 /*
  * Output a symbol name honoring *print-case*.
  * Per CL spec, *print-case* only affects all-uppercase names
@@ -625,7 +642,7 @@ static void out_symbol_name(const char *name)
 
     /* If :UPCASE (default), output as-is */
     if (pcase == 0) {
-        out_str(name);
+        out_name_chars(name);
         return;
     }
 
@@ -639,7 +656,7 @@ static void out_symbol_name(const char *name)
 
     /* If name has lowercase chars, print as-is (mixed case, not transformed) */
     if (!all_upper) {
-        out_str(name);
+        out_name_chars(name);
         return;
     }
 
@@ -649,7 +666,7 @@ static void out_symbol_name(const char *name)
             if (*p >= 'A' && *p <= 'Z')
                 out_char(*p + ('a' - 'A'));
             else
-                out_char(*p);
+                out_char((unsigned char)*p);
         }
     } else {
         /* :CAPITALIZE — first letter of each word uppercase, rest lowercase */
@@ -657,12 +674,12 @@ static void out_symbol_name(const char *name)
         for (p = name; *p; p++) {
             if (*p >= 'A' && *p <= 'Z') {
                 if (word_start)
-                    out_char(*p); /* keep uppercase */
+                    out_char((unsigned char)*p); /* keep uppercase */
                 else
                     out_char(*p + ('a' - 'A')); /* lowercase */
                 word_start = 0;
             } else {
-                out_char(*p);
+                out_char((unsigned char)*p);
                 /* Non-alphanumeric chars are word separators */
                 word_start = !(*p >= '0' && *p <= '9');
             }
@@ -670,31 +687,104 @@ static void out_symbol_name(const char *name)
     }
 }
 
-/* Arena-safe variant of out_symbol_name (see out_str_lisp): takes the
- * NAME STRING CL_Obj, copies it whole into C memory BEFORE any output
- * call can block, then runs the *print-case* logic on the copy.  A whole
- * copy (not chunks) because the case logic scans the full name up front
- * (needs-bars check) and tracks word state across characters. */
-static void out_symbol_name_lisp(CL_Obj name_str)
+/* CLHS 2.3.1.1: would NAME be a potential number if it were written
+ * without escapes?  Digits are those of the current output base, as CLHS
+ * 22.1.3.3.1 asks. */
+static int potential_number_p(const char *name, uint32_t len)
+{
+    uint32_t i;
+    int base = (int)print_base();
+    int has_digit = 0, prev_letter = 0;
+
+    for (i = 0; i < len; i++) {
+        int c = (unsigned char)name[i];
+        int upper = cl_ascii_toupper(c);
+        int letter = 0;
+        if (cl_ascii_isdigit(c) ||
+            (upper >= 'A' && upper <= 'Z' && upper - 'A' + 10 < base)) {
+            has_digit = 1;
+        } else if (upper >= 'A' && upper <= 'Z') {
+            /* A number marker: only at a later position, and never next to
+             * another letter. */
+            if (i == 0 || prev_letter) return 0;
+            letter = 1;
+        } else if (c != '+' && c != '-' && c != '/' && c != '.' &&
+                   c != '^' && c != '_') {
+            return 0;
+        }
+        prev_letter = letter;
+    }
+    return has_digit && name[0] != '/' &&
+           name[len - 1] != '+' && name[len - 1] != '-';
+}
+
+/* True when NAME, written bare, would not read back as the symbol of that
+ * name under the current readtable: the reader upcases unescaped letters,
+ * ends a token at whitespace and macro characters, takes a colon for a
+ * package marker, and rejects a token of dots. */
+static int symbol_name_needs_bars(const char *name, uint32_t len)
+{
+    const CL_Readtable *rt = cl_readtable_current();
+    uint32_t i;
+    int only_dots = 1;
+
+    if (len == 0) return 1;
+    for (i = 0; i < len; i++) {
+        int c = (unsigned char)name[i];
+        uint8_t syn = cl_readtable_syntax(rt, c);
+        if ((c >= 'a' && c <= 'z') || c <= ' ' || c == 127 || c == ':')
+            return 1;
+        if (syn != CL_CHAR_CONSTITUENT &&
+            !(syn == CL_CHAR_NONTERM_MACRO && i > 0))
+            return 1;
+        if (c != '.') only_dots = 0;
+    }
+    return only_dots || potential_number_p(name, len);
+}
+
+/* Print the symbol (or package) name NAME_STR, between vertical bars when
+ * ESCAPE is set and the bare name would not read back (*print-case* does
+ * not apply between bars).
+ *
+ * Arena-safe (see out_str_lisp): the NAME STRING CL_Obj is copied whole
+ * into C memory BEFORE any output call can block.  The copy sits at the
+ * END of the buffer so that the escaped form, at most 2*len+2 characters,
+ * can be built in front of it: the write position never overtakes the
+ * read position. */
+static void out_symbol_name_lisp(CL_Obj name_str, int escape)
 {
     char sbuf[512];
-    uint32_t len;
+    char *buf = sbuf;
+    char *name;
+    uint32_t len, size = (uint32_t)sizeof(sbuf);
     if (!CL_HEAP_P(name_str) ||
         CL_HDR_TYPE(CL_OBJ_TO_PTR(name_str)) != TYPE_STRING)
         return;
     len = ((CL_String *)CL_OBJ_TO_PTR(name_str))->length;
-    if (len < sizeof(sbuf)) {
-        memcpy(sbuf, ((CL_String *)CL_OBJ_TO_PTR(name_str))->data, len);
-        sbuf[len] = '\0';
-        out_symbol_name(sbuf);
-    } else {
-        char *hbuf = (char *)platform_alloc(len + 1);
-        if (!hbuf) return;
-        memcpy(hbuf, ((CL_String *)CL_OBJ_TO_PTR(name_str))->data, len);
-        hbuf[len] = '\0';
-        out_symbol_name(hbuf);
-        platform_free(hbuf);
+    if (len > (size - 4) / 2) {
+        size = 2 * len + 4;
+        buf = (char *)platform_alloc(size);
+        if (!buf) return;
     }
+    name = buf + (size - len - 1);
+    memcpy(name, ((CL_String *)CL_OBJ_TO_PTR(name_str))->data, len);
+    name[len] = '\0';
+    if (escape && symbol_name_needs_bars(name, len)) {
+        uint32_t i;
+        char *w = buf;
+        *w++ = '|';
+        for (i = 0; i < len; i++) {
+            char c = name[i];
+            if (c == '|' || c == '\\') *w++ = '\\';
+            *w++ = c;
+        }
+        *w++ = '|';
+        *w = '\0';
+        out_name_chars(buf);
+    } else {
+        out_symbol_name(name);
+    }
+    if (buf != sbuf) platform_free(buf);
 }
 
 /* Check if sprintf result looks like a plain integer (all digits, no decimal/exponent) */
@@ -1022,6 +1112,20 @@ static void print_obj(CL_Obj obj)
     if (try_pprint_dispatch(&obj)) return;
 
     if (CL_NULL_P(obj)) {
+        /* NIL is a symbol like any other: where CL:NIL is not accessible,
+         * a bare NIL would read back as that package's own symbol. */
+        if ((print_escape_p() || print_readably_p()) &&
+            !CL_NULL_P(SYM_NIL) && !CL_NULL_P(cl_current_package)) {
+            int status = 0;
+            CL_Obj found = cl_find_symbol_with_status("NIL", 3,
+                                                      cl_current_package,
+                                                      &status);
+            if (status == 0 || !CL_NULL_P(found)) {
+                out_symbol_name_lisp(
+                    ((CL_Package *)CL_OBJ_TO_PTR(cl_package_cl))->name, 1);
+                out_char(':');
+            }
+        }
         out_symbol_name("NIL");
         return;
     }
@@ -1141,28 +1245,28 @@ static void print_obj(CL_Obj obj)
         int escape = print_escape_p() || print_readably_p();
         CL_GC_PROTECT(obj);
         if (!escape) {
-            out_symbol_name_lisp(sym->name);
+            out_symbol_name_lisp(sym->name, 0);
         } else if (CL_NULL_P(sym->package)) {
             /* Uninterned symbol — #: prefix only if *print-gensym* */
             if (print_gensym_p())
                 out_str("#:");
-            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
+            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name, 1);
         } else if (sym->package == cl_package_keyword) {
             out_char(':');
-            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
+            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name, 1);
         } else if (sym->package == cl_current_package ||
                    cl_package_find_symbol(cl_symbol_name(obj),
                        ((CL_String *)CL_OBJ_TO_PTR(sym->name))->length,
                        cl_current_package) == obj) {
             /* Accessible in current package — no prefix */
-            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
+            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name, 1);
         } else {
             /* Symbol from another package — single colon if its home
              * package exports it, double colon otherwise.  The package
              * and its name are re-derived through the rooted obj after
              * each potentially-blocking write. */
             CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(sym->package);
-            out_symbol_name_lisp(pkg->name);
+            out_symbol_name_lisp(pkg->name, 1);
             /* sym is stale after the blocking write above — re-derive
              * the home package through the rooted obj. */
             if (cl_symbol_external_p(obj,
@@ -1171,7 +1275,7 @@ static void print_obj(CL_Obj obj)
             } else {
                 out_str("::");
             }
-            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
+            out_symbol_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name, 1);
         }
         CL_GC_UNPROTECT(1);
         break;

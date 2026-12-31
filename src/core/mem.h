@@ -59,7 +59,15 @@
 #ifndef CL_GC_MARK_STACK_SIZE
 #define CL_GC_MARK_STACK_SIZE 4096
 #endif
+/* A full root stack aborts the process, so the C stack guard, which signals
+ * a condition, has to trip first when builtins recurse (a function that
+ * MAPCARs itself).  1024 is ample for the 128K stack of the Amiga; the
+ * host's CL_C_STACK_LIMIT lets such a recursion go a good deal deeper. */
+#if defined(PLATFORM_POSIX) || defined(PLATFORM_WIN32)
+#define CL_GC_ROOT_STACK_SIZE 16384
+#else
 #define CL_GC_ROOT_STACK_SIZE 1024
+#endif
 #define CL_MIN_ALLOC_SIZE     16  /* Minimum allocation (aligned) */
 
 /* Tripwire: force compaction after this many bump-exhausted sweeps without
@@ -307,6 +315,8 @@ CL_Obj cl_make_array(uint32_t total, uint8_t rank, uint32_t *dims,
 CL_Obj cl_make_hashtable(uint32_t bucket_count, uint32_t test);
 /* Compute a key's hash under a given test (CL_HT_TEST_*). Used by the
  * post-compaction rehash in mem.c; must match the hashing used by gethash. */
+/* List elements an EQUAL hash folds in (hash_node, gc_key_addr_sensitive). */
+#define CL_HT_HASH_NODES 8
 uint32_t cl_hashtable_hash_key(CL_Obj key, uint32_t test);
 CL_Obj cl_make_condition(CL_Obj type_name, CL_Obj slots, CL_Obj report_string);
 CL_Obj cl_make_restart(CL_Obj name, CL_Obj function, CL_Obj report,

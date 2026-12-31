@@ -34,7 +34,6 @@ void cl_fasl_writer_init(CL_FaslWriter *w, uint8_t *buf, uint32_t capacity)
     w->error = FASL_OK;
     w->gensym_count = 0;
     w->shared_count = 0;
-    w->pad_ = 0;
     w->shared_objs = NULL;       /* lazily allocated on first use */
     w->shared_cap = 0;
     w->shared_hash = NULL;       /* lazily allocated alongside shared_objs */
@@ -402,6 +401,14 @@ void cl_fasl_mlf_cleanup(void)
 
 /* Free the walk-only arrays once the walk is finished, keeping the
  * result cache for the serialize phase. */
+/* An evaluated LOAD-TIME-VALUE memo cell, (:%LTV-DONE . value).  It is written
+ * as the (NIL . NIL) the compiler made, so the loading process evaluates the
+ * form itself (CLHS LOAD-TIME-VALUE); the value belongs to the compiling one. */
+static int fasl_ltv_cell_p(CL_Obj cons)
+{
+    return !CL_NULL_P(KW_LTV_DONE) && cl_car(cons) == KW_LTV_DONE;
+}
+
 static void fasl_mlf_free_walk_state(void)
 {
     if (g_mlf.work) { platform_free(g_mlf.work); g_mlf.work = NULL; }
@@ -491,6 +498,7 @@ void cl_fasl_mlf_prepass(CL_Obj bc_vec, int bc_count)
         case TYPE_CONS: {
             if (fasl_mlf_seen_p(obj)) break;
             if (!fasl_mlf_seen_push(obj)) goto done;
+            if (fasl_ltv_cell_p(obj)) break;
             if (!fasl_mlf_enqueue(cl_car(obj))) goto done;
             if (!fasl_mlf_enqueue(cl_cdr(obj))) goto done;
             break;
@@ -683,8 +691,8 @@ void cl_fasl_write_header(CL_FaslWriter *w, uint32_t n_units)
  * addressing with linear probing keeps the implementation small and
  * cache-friendly; load factor capped at 50%.
  *
- * Sizing: starts at 64 slots (128 B), grows by doubling, capped at
- * 131072 slots (256 KB) — twice FASL_MAX_SHARED so the hash never
+ * Sizing: starts at 64 slots (256 B), grows by doubling, capped at
+ * twice FASL_MAX_SHARED so the hash never
  * reaches saturation while shared_count still has room.
  *
  * Failure handling: if any allocation along the way fails, the helper
@@ -693,7 +701,7 @@ void cl_fasl_write_header(CL_FaslWriter *w, uint32_t n_units)
  * as OBJ_REF), only fatter.  This matches the prior behaviour where
  * a failed shared_objs alloc disabled dedup. */
 #define FASL_SHARED_HASH_INIT_CAP 64u
-#define FASL_SHARED_HASH_MAX_CAP  131072u
+#define FASL_SHARED_HASH_MAX_CAP  (2u * FASL_MAX_SHARED)
 
 /* fasl_obj_hash is defined above the MAKE-LOAD-FORM pre-pass state,
  * which shares it. */
@@ -703,20 +711,20 @@ void cl_fasl_write_header(CL_FaslWriter *w, uint32_t n_units)
  * on allocation failure (in which case the existing table is kept). */
 static int fasl_shared_hash_resize(CL_FaslWriter *w, uint32_t new_cap)
 {
-    uint16_t *new_table;
+    uint32_t *new_table;
     uint32_t mask;
-    uint16_t i;
+    uint32_t i;
 
-    new_table = (uint16_t *)platform_alloc(new_cap * sizeof(uint16_t));
+    new_table = (uint32_t *)platform_alloc(new_cap * sizeof(uint32_t));
     if (!new_table) return 0;
-    memset(new_table, 0, new_cap * sizeof(uint16_t));
+    memset(new_table, 0, new_cap * sizeof(uint32_t));
     mask = new_cap - 1;
     for (i = 0; i < w->shared_count; i++) {
         CL_Obj eo = w->shared_objs[i];
         uint32_t slot = fasl_obj_hash(eo) & mask;
         while (new_table[slot] != 0)
             slot = (slot + 1) & mask;
-        new_table[slot] = (uint16_t)(i + 1);
+        new_table[slot] = i + 1;
     }
     if (w->shared_hash) platform_free(w->shared_hash);
     w->shared_hash = new_table;
@@ -752,20 +760,20 @@ static CL_Obj *fasl_shared_grow(const CL_Obj *old, uint32_t *cap, uint32_t need)
  *  -1  unable to dedup (allocation failed or table full); caller should
  *      emit the body inline without wrapping it in OBJ_DEF. */
 static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
-                                     uint16_t *out_id)
+                                     uint32_t *out_id)
 {
     uint32_t mask, slot;
-    uint16_t entry;
+    uint32_t entry;
 
     if (!w->shared_hash) {
         w->shared_hash_cap = FASL_SHARED_HASH_INIT_CAP;
-        w->shared_hash = (uint16_t *)platform_alloc(
-            w->shared_hash_cap * sizeof(uint16_t));
+        w->shared_hash = (uint32_t *)platform_alloc(
+            w->shared_hash_cap * sizeof(uint32_t));
         if (!w->shared_hash) {
             w->shared_hash_cap = 0;
             return -1;
         }
-        memset(w->shared_hash, 0, w->shared_hash_cap * sizeof(uint16_t));
+        memset(w->shared_hash, 0, w->shared_hash_cap * sizeof(uint32_t));
     }
 
     /* Grow eagerly: the new entry would push us past 50% load.  If grow
@@ -773,7 +781,7 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
      * because the table never reaches FASL_MAX_SHARED entries (the table
      * is always >= 2*shared_count by construction, except when we're at
      * the cap; at that point we refuse new entries below). */
-    if ((uint32_t)(w->shared_count + 1) > w->shared_hash_cap / 2 &&
+    if (w->shared_count + 1 > w->shared_hash_cap / 2 &&
         w->shared_hash_cap < FASL_SHARED_HASH_MAX_CAP) {
         uint32_t new_cap = w->shared_hash_cap * 2;
         if (new_cap > FASL_SHARED_HASH_MAX_CAP)
@@ -786,15 +794,17 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
     slot = fasl_obj_hash(obj) & mask;
     while ((entry = w->shared_hash[slot]) != 0) {
         if (w->shared_objs[entry - 1] == obj) {
-            *out_id = (uint16_t)(entry - 1);
+            *out_id = entry - 1;
             return 1;  /* hit */
         }
         slot = (slot + 1) & mask;
     }
 
-    if (w->shared_count >= FASL_MAX_SHARED) {
-        /* Table is full — the wire format limits ids to u16.  Skip dedup
-         * for this object; it will be emitted inline. */
+    if (w->shared_count >= FASL_MAX_SHARED ||
+        w->shared_count + 2 > w->shared_hash_cap) {
+        /* Table is full (see FASL_MAX_SHARED), or the hash could not grow
+         * and needs its last empty slot to end a probe.  Skip dedup for
+         * this object; it will be emitted inline. */
         return -1;
     }
     if (w->shared_count >= w->shared_cap) {
@@ -805,7 +815,7 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
         w->shared_objs = t;
     }
     w->shared_objs[w->shared_count] = obj;
-    w->shared_hash[slot] = (uint16_t)(w->shared_count + 1);
+    w->shared_hash[slot] = w->shared_count + 1;
     *out_id = w->shared_count;
     w->shared_count++;
     return 0;
@@ -820,10 +830,10 @@ static int fasl_shared_get_or_insert(CL_FaslWriter *w, CL_Obj obj,
  * allocate a new id for misses — cdr cells stay un-deduped on the wire
  * (no per-cell OBJ_DEF bloat), so acyclic lists serialize byte-for-byte
  * as before. */
-static int fasl_shared_lookup(CL_FaslWriter *w, CL_Obj obj, uint16_t *out_id)
+static int fasl_shared_lookup(CL_FaslWriter *w, CL_Obj obj, uint32_t *out_id)
 {
     uint32_t mask, slot;
-    uint16_t entry;
+    uint32_t entry;
 
     if (!w->shared_objs || !w->shared_hash || w->shared_hash_cap == 0)
         return 0;
@@ -831,13 +841,31 @@ static int fasl_shared_lookup(CL_FaslWriter *w, CL_Obj obj, uint16_t *out_id)
     slot = fasl_obj_hash(obj) & mask;
     while ((entry = w->shared_hash[slot]) != 0) {
         if (w->shared_objs[entry - 1] == obj) {
-            *out_id = (uint16_t)(entry - 1);
+            *out_id = entry - 1;
             return 1;
         }
         slot = (slot + 1) & mask;
     }
     return 0;
 }
+
+/* Emit OBJ_DEF / OBJ_REF for shared-object ID: the u16 form for the ids it
+ * can hold (all of them, in nearly every unit), the u32 form beyond. */
+static void fasl_write_shared_id(CL_FaslWriter *w, uint8_t tag16,
+                                 uint8_t tag32, uint32_t id)
+{
+    if (id <= 0xFFFFu) {
+        cl_fasl_write_u8(w, tag16);
+        cl_fasl_write_u16(w, (uint16_t)id);
+    } else {
+        cl_fasl_write_u8(w, tag32);
+        cl_fasl_write_u32(w, id);
+    }
+}
+#define fasl_write_obj_def(w, id) \
+    fasl_write_shared_id((w), FASL_TAG_OBJ_DEF, FASL_TAG_OBJ_DEF32, (id))
+#define fasl_write_obj_ref(w, id) \
+    fasl_write_shared_id((w), FASL_TAG_OBJ_REF, FASL_TAG_OBJ_REF32, (id))
 
 /* --- Serialize a CL_Obj constant (iterative) ---
  *
@@ -1185,18 +1213,16 @@ static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
 #endif
                 htype == TYPE_VECTOR  || htype == TYPE_BIT_VECTOR  ||
                 htype == TYPE_BYTE_VECTOR || htype == TYPE_PATHNAME) {
-                uint16_t id;
+                uint32_t id;
                 int rc = fasl_shared_get_or_insert(w, obj, &id);
                 if (rc == 1) {
-                    cl_fasl_write_u8(w, FASL_TAG_OBJ_REF);
-                    cl_fasl_write_u16(w, id);
+                    fasl_write_obj_ref(w, id);
 #ifdef DEBUG_FASL
                     if (g_fasl_hist_enabled) g_fasl_dedup_obj_ref++;
 #endif
                     return 1;
                 } else if (rc == 0) {
-                    cl_fasl_write_u8(w, FASL_TAG_OBJ_DEF);
-                    cl_fasl_write_u16(w, id);
+                    fasl_write_obj_def(w, id);
                 }
                 /* rc < 0: dedup unavailable (alloc failed or table full).
                  * Body still emitted correctly inline — just no sharing. */
@@ -1314,8 +1340,9 @@ static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
              * final CDR (NIL or atom).  Peak worklist depth stays O(1) for
              * proper lists of any length — the prior naive push-cdr-as-frame
              * approach grew O(N), exhausting the 2M cap on long lists. */
-            CL_Obj car_v = cl_car(obj);
-            CL_Obj cdr_v = cl_cdr(obj);
+            int ltv = fasl_ltv_cell_p(obj);
+            CL_Obj car_v = ltv ? CL_NIL : cl_car(obj);
+            CL_Obj cdr_v = ltv ? CL_NIL : cl_cdr(obj);
             cl_fasl_write_u8(w, FASL_TAG_CONS);
             s->frames[idx].obj   = cdr_v;
             s->frames[idx].phase = PHASE_CONS_NEXT_CAR;
@@ -1592,7 +1619,7 @@ static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
     if (phase == PHASE_CONS_NEXT_CAR) {
         if (CL_HEAP_P(obj) && CL_HDR_TYPE(CL_OBJ_TO_PTR(obj)) == TYPE_CONS) {
             CL_Obj car_v, cdr_v;
-            uint16_t ref_id;
+            uint32_t ref_id;
             /* Cycle / shared-tail guard.  If this cdr cell was already
              * serialized — e.g. a circular list literal `#1=(1 2 3 . #1#)`
              * whose tail loops back to the list head, or two lists sharing
@@ -1608,8 +1635,7 @@ static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
              * shared_objs[id]), so no reader change is needed and acyclic
              * lists are unaffected (lookup-only, no per-cell OBJ_DEF). */
             if (fasl_shared_lookup(w, obj, &ref_id)) {
-                cl_fasl_write_u8(w, FASL_TAG_OBJ_REF);
-                cl_fasl_write_u16(w, ref_id);
+                fasl_write_obj_ref(w, ref_id);
                 s->frames[idx].phase = PHASE_DONE;
                 return 1;
             }
@@ -2296,7 +2322,7 @@ static void fasl_reader_note_shared(CL_FaslReader *r)
 
 /* Make room for shared-object ID.  Sets r->error and returns 0 when that is
  * impossible: without a slot, every OBJ_REF to this object would read NIL. */
-static int fasl_reader_reserve_shared(CL_FaslReader *r, uint16_t id)
+static int fasl_reader_reserve_shared(CL_FaslReader *r, uint32_t id)
 {
     CL_Obj *old = r->shared_objs, *t;
 
@@ -2469,7 +2495,7 @@ void cl_fasl_gc_visit_writers(void (*visit)(CL_Obj *))
 void cl_fasl_gc_visit_readers(void (*visit)(CL_Obj *))
 {
     int i;
-    uint16_t k;
+    uint32_t k;   /* shared_count can exceed 16 bits */
     for (i = 0; i < fasl_reader_reg.count; i++) {
         CL_FaslReader *r = (CL_FaslReader *)fasl_reader_reg.items[i];
         for (k = 0; k < r->gensym_count; k++)
@@ -2484,7 +2510,7 @@ void cl_fasl_gc_visit_readers(void (*visit)(CL_Obj *))
 /* OBJ_DEF / cycle-handling helpers — see notes in FASL_TAG_OBJ_DEF case. */
 #define CL_FASL_NO_PENDING 0xFFFFFFFFu
 
-static void cl_fasl_set_pending_obj_def(CL_FaslReader *r, uint16_t id)
+static void cl_fasl_set_pending_obj_def(CL_FaslReader *r, uint32_t id)
 {
     r->pending_obj_def_id = id;
 }
@@ -2497,7 +2523,7 @@ static void cl_fasl_consume_pending_obj_def(CL_FaslReader *r, CL_Obj shell)
 {
     if (r->pending_obj_def_id == CL_FASL_NO_PENDING) return;
     if (r->pending_obj_def_id < r->shared_cap) {
-        uint16_t id = (uint16_t)r->pending_obj_def_id;
+        uint32_t id = r->pending_obj_def_id;
         r->shared_objs[id] = shell;
         if (id >= r->shared_count) r->shared_count = id + 1;
     }
@@ -2683,8 +2709,10 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
         return r->gensym_objs[id];
     }
 
-    case FASL_TAG_OBJ_DEF: {
-        uint16_t id = cl_fasl_read_u16(r);
+    case FASL_TAG_OBJ_DEF:
+    case FASL_TAG_OBJ_DEF32: {
+        uint32_t id = (tag == FASL_TAG_OBJ_DEF) ? cl_fasl_read_u16(r)
+                                                : cl_fasl_read_u32(r);
         CL_Obj result;
         if (r->error) return CL_NIL;
         if (!fasl_reader_reserve_shared(r, id)) return CL_NIL;
@@ -2751,8 +2779,10 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
         return result;
     }
 
-    case FASL_TAG_OBJ_REF: {
-        uint16_t id = cl_fasl_read_u16(r);
+    case FASL_TAG_OBJ_REF:
+    case FASL_TAG_OBJ_REF32: {
+        uint32_t id = (tag == FASL_TAG_OBJ_REF) ? cl_fasl_read_u16(r)
+                                                : cl_fasl_read_u32(r);
         if (r->error || !r->shared_objs || id >= r->shared_count) return CL_NIL;
         return r->shared_objs[id];
     }

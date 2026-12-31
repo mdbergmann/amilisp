@@ -1,0 +1,48 @@
+Coalton on AmiLisp (host).  Made against coalton 9197813d.
+
+  cd ~/quicklisp/local-projects/coalton
+  git apply <amilisp>/trunk/coalton-amilisp.patch
+
+Run amilisp with --heap 1G --frames 16384 --vm-stack 2M.  The 64-bit check in
+library/math/conversions.ct is skipped: an AmiLisp fixnum has 31 bits.
+
+--- a/library/classes.ct
++++ b/library/classes.ct
+@@ -160,13 +160,13 @@
+   (repr :native (cl:unsigned-byte 0 32))
+ 
+   ;; https://github.com/Clozure/ccl/blob/ff51228259d9dbc8a9cc7bbb08858ef4aa9fe8d0/level-0/l0-hash.lisp#L1885
+-  #+(or ccl dotcl ecl)
++  #+(or ccl dotcl ecl amilisp)
+   (repr :native (cl:and cl:fixnum cl:unsigned-byte))
+ 
+   #+miser
+   (repr :native (cl:unsigned-byte 61))
+ 
+-  #-(or sbcl allegro ccl dotcl ecl miser)
++  #-(or sbcl allegro ccl dotcl ecl miser amilisp)
+   #.(cl:error "hashing is not supported on ~A" (cl:lisp-implementation-type))
+ 
+   (define-type Hash
+--- a/library/hash.ct
++++ b/library/hash.ct
+@@ -30,7 +30,7 @@
+ 
+   ;; 64bit hash combination
+   ;; Mask the output to a nonnegative fixnum.
+-  #+(or ccl dotcl ecl miser)
++  #+(or ccl dotcl ecl miser amilisp)
+   (cl:logand (cl:logxor lhs (cl:+ rhs #x517cc1b727220a95 (cl:ash lhs 6) (cl:ash lhs -2)))
+              cl:most-positive-fixnum))
+ 
+--- a/library/math/conversions.ct
++++ b/library/math/conversions.ct
+@@ -15,6 +15,8 @@
+ #+coalton-release
+ (cl:declaim #.coalton-impl/settings:*coalton-optimize-library*)
+ 
++;; AmiLisp's fixnum has 31 bits: IFix converts into I32, not the reverse.
++#-amilisp
+ (cl:eval-when (:compile-toplevel :load-toplevel)
+   (cl:unless (cl:and (cl:subtypep '(cl:signed-byte 32) 'cl:fixnum)
+                      (cl:subtypep 'cl:fixnum '(cl:signed-byte 64)))

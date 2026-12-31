@@ -69,6 +69,7 @@ CL_Obj SYM_NAMED_LAMBDA = CL_NIL;
 CL_Obj SYM_SETF = CL_NIL;
 CL_Obj SYM_EVAL_WHEN = CL_NIL;
 CL_Obj SYM_LOAD_TIME_VALUE = CL_NIL;
+CL_Obj KW_LTV_DONE = CL_NIL;
 CL_Obj SYM_DESTRUCTURING_BIND = CL_NIL;
 CL_Obj SYM_DEFSETF = CL_NIL;
 CL_Obj SYM_DEFTYPE = CL_NIL;
@@ -560,6 +561,7 @@ void cl_symbol_init(void)
     SYM_SETF                 = cl_intern_in("SETF", 4, cl_package_cl);
     SYM_EVAL_WHEN            = cl_intern_in("EVAL-WHEN", 9, cl_package_cl);
     SYM_LOAD_TIME_VALUE      = cl_intern_in("LOAD-TIME-VALUE", 15, cl_package_cl);
+    KW_LTV_DONE              = cl_intern_keyword("%LTV-DONE", 9);
     SYM_DESTRUCTURING_BIND   = cl_intern_in("DESTRUCTURING-BIND", 18, cl_package_cl);
     SYM_DEFSETF              = cl_intern_in("DEFSETF", 7, cl_package_cl);
     SYM_DEFTYPE              = cl_intern_in("DEFTYPE", 7, cl_package_cl);
@@ -1165,6 +1167,7 @@ void cl_symbol_init(void)
     cl_gc_register_root(&SYM_SETF);
     cl_gc_register_root(&SYM_EVAL_WHEN);
     cl_gc_register_root(&SYM_LOAD_TIME_VALUE);
+    cl_gc_register_root(&KW_LTV_DONE);
     cl_gc_register_root(&SYM_DESTRUCTURING_BIND);
     cl_gc_register_root(&SYM_DEFSETF);
     cl_gc_register_root(&SYM_DEFTYPE);

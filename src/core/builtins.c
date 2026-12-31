@@ -994,8 +994,9 @@ static CL_Obj bi_equalp(CL_Obj *args, int n)
         CL_GC_UNPROTECT(2);
         return SYM_T;
     }
-    /* Structs: same type, slot-wise equalp */
-    if (CL_STRUCT_P(a) && CL_STRUCT_P(b)) {
+    /* Structures: same type, slot-wise equalp.  Instances of standard
+     * classes are compared with EQ, which the identity check has done. */
+    if (CL_STRUCTURE_OBJECT_P(a) && CL_STRUCT_P(b)) {
         CL_Struct *sa = (CL_Struct *)CL_OBJ_TO_PTR(a);
         CL_Struct *sb = (CL_Struct *)CL_OBJ_TO_PTR(b);
         uint32_t i, nslots;

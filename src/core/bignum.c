@@ -1390,6 +1390,196 @@ int cl_numeric_equal(CL_Obj a, CL_Obj b)
     }
 }
 
+/* --- Numbers as EQUALP hash-table keys (allocation-free) --- */
+
+/* |d| = (hi:lo) * 2^exp, exactly.  d must be finite. */
+static void double_parts(double d, uint32_t *hi, uint32_t *lo, int *exp)
+{
+    union { double d; uint64_t u; } u;
+    int e;
+    u.d = d;
+    *lo = (uint32_t)u.u;
+    *hi = (uint32_t)(u.u >> 32);
+    e = (int)((*hi >> 20) & 0x7FF);
+    *hi &= 0xFFFFFu;
+    if (e == 0)
+        e = 1;                  /* zero or subnormal: no implicit bit */
+    else
+        *hi |= 0x100000u;
+    *exp = e - 1075;
+}
+
+/* The 16 bits of (hi:lo) that start at bit OFF; OFF may lie outside. */
+static uint32_t bits16_at(uint32_t hi, uint32_t lo, int32_t off)
+{
+    if (off <= -16 || off >= 64) return 0;
+    if (off < 0)   return (lo << -off) & 0xFFFFu;
+    if (off == 0)  return lo & 0xFFFFu;
+    if (off >= 32) return (hi >> (off - 32)) & 0xFFFFu;
+    return ((lo >> off) | (hi << (32 - off))) & 0xFFFFu;
+}
+
+/* |n| == (hi:lo) * 2^shift, for an integer n. */
+static int integer_mag_is(CL_Obj n, uint32_t hi, uint32_t lo, int32_t shift)
+{
+    uint16_t tmp[2];
+    uint32_t len, sign, i;
+    const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
+    int32_t off = -shift;
+    for (i = 0; i < len; i++, off += 16)
+        if (limbs[i] != bits16_at(hi, lo, off)) return 0;
+    for (; off < 64; off += 16)
+        if (bits16_at(hi, lo, off) != 0) return 0;
+    return 1;
+}
+
+static int real_key_equal(CL_Obj a, CL_Obj b)
+{
+    double d;
+    uint32_t hi, lo;
+    int e;
+
+    if (a == b) return 1;
+    if (CL_FLOATP(b)) {
+        if (CL_FLOATP(a)) return cl_to_double(a) == cl_to_double(b);
+        { CL_Obj t = a; a = b; b = t; }
+    }
+    if (!CL_FLOATP(a)) {
+        /* Rationals are canonical: = means same type, same parts. */
+        if (CL_BIGNUM_P(a)) return cl_bignum_equal(a, b);
+        if (CL_RATIO_P(a) && CL_RATIO_P(b)) {
+            CL_Ratio *ra = (CL_Ratio *)CL_OBJ_TO_PTR(a);
+            CL_Ratio *rb = (CL_Ratio *)CL_OBJ_TO_PTR(b);
+            return real_key_equal(ra->numerator, rb->numerator) &&
+                   real_key_equal(ra->denominator, rb->denominator);
+        }
+        return 0;               /* fixnums: a == b above */
+    }
+
+    /* Float a against rational b. */
+    d = cl_to_double(a);
+    if (CL_FIXNUM_P(b)) return d == (double)CL_FIXNUM_VAL(b);
+    if (d == 0.0 || d != d || isinf(d)) return 0;
+    double_parts(d, &hi, &lo, &e);
+    if (CL_BIGNUM_P(b)) {
+        if ((d < 0.0) != (((CL_Bignum *)CL_OBJ_TO_PTR(b))->sign != 0)) return 0;
+    }
+    while ((lo & 1u) == 0) {    /* odd mantissa: d is an integer iff e >= 0 */
+        lo = (lo >> 1) | (hi << 31);
+        hi >>= 1;
+        e++;
+    }
+    if (CL_BIGNUM_P(b))
+        return e >= 0 && integer_mag_is(b, hi, lo, e);
+    {
+        CL_Ratio *r = (CL_Ratio *)CL_OBJ_TO_PTR(b);
+        int neg = CL_FIXNUM_P(r->numerator)
+            ? CL_FIXNUM_VAL(r->numerator) < 0
+            : ((CL_Bignum *)CL_OBJ_TO_PTR(r->numerator))->sign != 0;
+        return e < 0 && (d < 0.0) == neg &&
+               integer_mag_is(r->numerator, hi, lo, 0) &&
+               integer_mag_is(r->denominator, 0, 1, -e);
+    }
+}
+
+int cl_numeric_key_equal(CL_Obj a, CL_Obj b)
+{
+    CL_Obj ai = CL_MAKE_FIXNUM(0), bi = CL_MAKE_FIXNUM(0);
+    if (CL_COMPLEX_P(a)) {
+        CL_Complex *c = (CL_Complex *)CL_OBJ_TO_PTR(a);
+        a = c->realpart; ai = c->imagpart;
+    }
+    if (CL_COMPLEX_P(b)) {
+        CL_Complex *c = (CL_Complex *)CL_OBJ_TO_PTR(b);
+        b = c->realpart; bi = c->imagpart;
+    }
+    return real_key_equal(a, b) && real_key_equal(ai, bi);
+}
+
+/* The hash is the value modulo the Mersenne prime 2^31-1.  Multiplying by a
+ * power of two is a 31-bit rotation there, so an integer, a float
+ * (mantissa * 2^e) and a ratio over a power of two reach the same residue
+ * without a multiplication or a division.  No float equals any other ratio;
+ * those keep cl_ratio_hash. */
+#define KEY_MOD 0x7FFFFFFFu
+
+static uint32_t key_rot(uint32_t x, uint32_t s)     /* x < 2^31, s < 31 */
+{
+    return s == 0 ? x : (((x << s) & KEY_MOD) | (x >> (31 - s)));
+}
+
+static uint32_t key_add(uint32_t x, uint32_t y)     /* x, y <= KEY_MOD */
+{
+    x += y;
+    x = (x & KEY_MOD) + (x >> 31);
+    return x >= KEY_MOD ? x - KEY_MOD : x;
+}
+
+static uint32_t integer_residue(CL_Obj n)
+{
+    uint16_t tmp[2];
+    uint32_t len, sign, r = 0;
+    const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
+    while (len > 0)
+        r = key_add(key_rot(r, 16), limbs[--len]);
+    return sign && r != 0 ? KEY_MOD - r : r;
+}
+
+/* log2 of a positive integer that is a power of two, else -1. */
+static int32_t integer_log2(CL_Obj n)
+{
+    uint16_t tmp[2];
+    uint32_t len, sign, i, top;
+    int32_t k;
+    const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
+    top = limbs[len - 1];
+    if (top == 0 || (top & (top - 1)) != 0) return -1;
+    for (i = 0; i + 1 < len; i++)
+        if (limbs[i] != 0) return -1;
+    k = (int32_t)(len - 1) * 16;
+    while (top > 1) { top >>= 1; k++; }
+    return k;
+}
+
+static uint32_t real_key_hash(CL_Obj x)
+{
+    if (CL_FIXNUM_P(x)) {
+        int32_t v = CL_FIXNUM_VAL(x);
+        return v >= 0 ? (uint32_t)v : KEY_MOD - (uint32_t)(-v);
+    }
+    if (CL_BIGNUM_P(x)) return integer_residue(x);
+    if (CL_RATIO_P(x)) {
+        CL_Ratio *r = (CL_Ratio *)CL_OBJ_TO_PTR(x);
+        int32_t k = integer_log2(r->denominator);
+        if (k < 0) return cl_ratio_hash(x);
+        return key_rot(integer_residue(r->numerator),
+                       (uint32_t)(31 - k % 31) % 31u);
+    }
+    {
+        double d = cl_to_double(x);
+        uint32_t hi, lo, r;
+        int e;
+        if (d != d) return 0;
+        if (isinf(d)) return d < 0.0 ? 2u : 1u;
+        double_parts(d, &hi, &lo, &e);
+        /* 2^32 = 2 modulo 2^31-1 */
+        r = key_add(key_rot(hi, 1), key_add(lo & KEY_MOD, lo >> 31));
+        e %= 31;
+        r = key_rot(r, (uint32_t)(e < 0 ? e + 31 : e));
+        return d < 0.0 && r != 0 ? KEY_MOD - r : r;
+    }
+}
+
+uint32_t cl_numeric_key_hash(CL_Obj obj)
+{
+    if (CL_COMPLEX_P(obj)) {
+        /* A zero imaginary part adds nothing: #C(1.0 0.0) is = to 1. */
+        CL_Complex *c = (CL_Complex *)CL_OBJ_TO_PTR(obj);
+        return real_key_hash(c->realpart) + 31u * real_key_hash(c->imagpart);
+    }
+    return real_key_hash(obj);
+}
+
 int cl_arith_zerop(CL_Obj a)
 {
     if (CL_COMPLEX_P(a)) {

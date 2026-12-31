@@ -619,6 +619,16 @@ static CL_Obj bi_make_condition(CL_Obj *args, int n)
     }
 }
 
+/* (%allocate-condition name) -- a condition with every slot unbound, for
+ * ALLOCATE-INSTANCE: no :default-initargs, no :initforms. */
+static CL_Obj bi_allocate_condition(CL_Obj *args, int n)
+{
+    CL_UNUSED(n);
+    if (!CL_SYMBOL_P(args[0]))
+        cl_error(CL_ERR_TYPE, "%%ALLOCATE-CONDITION: type must be a symbol");
+    return cl_make_condition(args[0], CL_NIL, CL_NIL);
+}
+
 /* (conditionp obj) */
 DEFINE_TYPE_PREDICATE(bi_conditionp, CL_CONDITION_P)
 
@@ -2213,6 +2223,7 @@ void cl_builtins_condition_init(void)
     /* User-defined condition types */
     cl_register_builtin("%REGISTER-CONDITION-TYPE", bi_register_condition_type, 3, 3, cl_package_amilisp);
     cl_register_builtin("CONDITION-SLOT-VALUE", bi_condition_slot_value, 2, 2, cl_package_amilisp);
+    cl_register_builtin("%ALLOCATE-CONDITION", bi_allocate_condition, 1, 1, cl_package_amilisp);
     cl_register_builtin("%SET-CONDITION-SLOT-VALUE", bi_set_condition_slot_value, 3, 3, cl_package_amilisp);
     cl_register_builtin("CONDITION-SLOT-BOUNDP", bi_condition_slot_boundp, 2, 2, cl_package_amilisp);
     cl_register_builtin("%CONDITION-SLOT-MAKUNBOUND", bi_condition_slot_makunbound, 2, 2, cl_package_amilisp);

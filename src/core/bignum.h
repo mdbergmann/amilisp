@@ -34,6 +34,14 @@ int    cl_arith_minusp(CL_Obj a);
    complex equals real iff imagpart=0 and realparts =. */
 int    cl_numeric_equal(CL_Obj a, CL_Obj b);
 
+/* The keys of an EQUALP hash table compare with = too, but a table lookup
+ * must not allocate (raw pointers, the sync lock), and cl_numeric_equal
+ * conses for a float against a bignum or a ratio.  These two never do:
+ * cl_numeric_key_equal is an exact = (a NaN equals nothing), and numbers
+ * that are = have the same cl_numeric_key_hash whatever their types. */
+int      cl_numeric_key_equal(CL_Obj a, CL_Obj b);
+uint32_t cl_numeric_key_hash(CL_Obj obj);
+
 /* Value equality for eql */
 int cl_bignum_equal(CL_Obj a, CL_Obj b);
 
