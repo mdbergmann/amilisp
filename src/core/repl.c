@@ -1,3 +1,4 @@
+#include "string_utils.h"
 #include "repl.h"
 #include "reader.h"
 #include "printer.h"
@@ -25,7 +26,10 @@ static int pkg_name_len(void)
     if (CL_HEAP_P(cl_current_package)) {
         CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(cl_current_package);
         CL_String *name = (CL_String *)CL_OBJ_TO_PTR(pkg->name);
-        return (int)name->length;
+        const char *p = name->data, *end = p + name->length;
+        int n = 0, wide = 0, ch;
+        for (; p < end; n++) p += cl_name_next_char(p, end, &wide, &ch);
+        return n;
     }
     return 7; /* strlen("AMILISP") */
 }

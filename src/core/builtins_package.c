@@ -23,21 +23,6 @@ static CL_Obj KW_LOCAL_NICKNAMES = CL_NIL;
  * pointer / :adjustable */
 #define NAME_STRING_P(obj) (CL_ANY_STRING_P(obj) || CL_STRING_VECTOR_P(obj))
 
-/* Package and symbol names are bytes: true when ARG (a character, or a wide
- * or fill-pointered string) holds a character above #xFF.  Such a name must
- * not be truncated, or it would match an unrelated one (U+0141 -> "A"). */
-static int name_exceeds_bytes(CL_Obj arg)
-{
-    uint32_t i, len;
-
-    if (CL_CHAR_P(arg)) return CL_CHAR_VAL(arg) > 0xFF;
-    if (!NAME_STRING_P(arg) || CL_STRING_P(arg)) return 0;
-    len = cl_string_length(arg);
-    for (i = 0; i < len; i++)
-        if (cl_string_char_at(arg, i) > 0xFF) return 1;
-    return 0;
-}
-
 /* Coerce argument to package leniently: NIL -> current package, package ->
  * itself, string/symbol -> cl_find_package (CL_NIL when no such package
  * exists — the caller decides whether that's an error).  Non-designator
@@ -48,7 +33,7 @@ static CL_Obj coerce_to_package_or_nil(CL_Obj arg)
 
     if (CL_PACKAGE_P(arg)) return arg;
 
-    if (CL_STRING_P(arg)) {
+    if (cl_name_plain_p(arg)) {
         CL_String *s = (CL_String *)CL_OBJ_TO_PTR(arg);
         return cl_find_package(s->data, s->length);
     }
@@ -59,21 +44,13 @@ static CL_Obj coerce_to_package_or_nil(CL_Obj arg)
         return cl_find_package(name->data, name->length);
     }
 
-    /* The other string designators: a wide string (MAKE-ARRAY / SUBSEQ of
-     * :element-type CHARACTER), a string with a fill pointer, a character.
-     * Names are bytes here (see bi_intern), at most 255 of them. */
+    /* The other string designators: a wide string, a string with a fill
+     * pointer, a character.  Callers hold pointers and objects across this
+     * call, so it must not allocate; a longer name is not found. */
     if (NAME_STRING_P(arg) || CL_CHAR_P(arg)) {
         char buf[256];
-        uint32_t i, len;
-        if (name_exceeds_bytes(arg)) return CL_NIL;
-        if (CL_CHAR_P(arg)) {
-            buf[0] = (char)CL_CHAR_VAL(arg);
-            return cl_find_package(buf, 1);
-        }
-        len = cl_string_length(arg);
-        if (len > sizeof(buf)) return CL_NIL;
-        for (i = 0; i < len; i++) buf[i] = (char)cl_string_char_at(arg, i);
-        return cl_find_package(buf, len);
+        uint32_t len = cl_name_bytes(arg, buf, sizeof(buf));
+        return len > sizeof(buf) ? CL_NIL : cl_find_package(buf, len);
     }
 
     cl_error(CL_ERR_TYPE, "Not a package designator");
@@ -102,30 +79,41 @@ static CL_Obj coerce_to_package(CL_Obj arg)
     return CL_NIL;
 }
 
-/* A name argument in the form get_name_str takes: any string that is not a
- * plain byte string (wide, or with a fill pointer) and a character become a
- * fresh byte string, everything else is returned as it is.  Allocates, so call
+/* A name argument in the form get_name_str takes: a character, and a string
+ * whose characters are not the bytes of its name (cl_name_plain_p), become a
+ * fresh name object, everything else is returned as it is.  Allocates, so call
  * it before taking pointers, and store the result in a rooted place. */
 static CL_Obj plain_name(CL_Obj arg)
 {
-    CL_Obj s;
-    uint32_t i, len;
+    return NAME_STRING_P(arg) || CL_CHAR_P(arg) ? cl_string_to_name(arg) : arg;
+}
 
-    if (name_exceeds_bytes(arg))
-        cl_error(CL_ERR_GENERAL,
-                 "Package name contains a character above #xFF");
-    if (CL_CHAR_P(arg)) {
-        char c = (char)CL_CHAR_VAL(arg);
-        return cl_make_string(&c, 1);
+/* A fresh list of the strings that the NAMES of a package stand for, or NAMES
+ * itself when they are all plain.  With PAIRS, NAMES is an alist by name. */
+CL_Obj cl_names_to_strings(CL_Obj names, int pairs)
+{
+    CL_Obj rest, result = CL_NIL, item = CL_NIL;
+
+    for (rest = names; !CL_NULL_P(rest); rest = cl_cdr(rest))
+        if (!cl_name_plain_p(pairs ? cl_car(cl_car(rest)) : cl_car(rest))) break;
+    if (CL_NULL_P(rest)) return names;
+    rest = names;
+    CL_GC_PROTECT(rest);
+    CL_GC_PROTECT(result);
+    CL_GC_PROTECT(item);
+    for (; !CL_NULL_P(rest); rest = cl_cdr(rest)) {
+        item = cl_name_to_string(pairs ? cl_car(cl_car(rest)) : cl_car(rest));
+        if (pairs) item = cl_cons(item, cl_cdr(cl_car(rest)));
+        result = cl_cons(item, result);
     }
-    if (!NAME_STRING_P(arg) || CL_STRING_P(arg)) return arg;
-    len = cl_string_length(arg);
-    CL_GC_PROTECT(arg);
-    s = cl_make_string(NULL, len);
-    CL_GC_UNPROTECT(1);
-    for (i = 0; i < len; i++)
-        cl_string_set_char_at(s, i, cl_string_char_at(arg, i));
-    return s;
+    CL_GC_UNPROTECT(3);
+    for (rest = CL_NIL; !CL_NULL_P(result); ) {   /* back in order */
+        CL_Obj next = cl_cdr(result);
+        ((CL_Cons *)CL_OBJ_TO_PTR(result))->cdr = rest;
+        rest = result;
+        result = next;
+    }
+    return rest;
 }
 
 /* Get C string + length from a string or symbol name */
@@ -210,7 +198,7 @@ static CL_Obj bi_make_package(CL_Obj *args, int nargs)
         CL_GC_PROTECT(nick_list);
         CL_GC_PROTECT(rest);
         while (!CL_NULL_P(rest)) {
-            CL_Obj nick = cl_car(rest);
+            CL_Obj nick = plain_name(cl_car(rest));
             const char *nstr;
             uint32_t nlen;
             get_name_str(nick, &nstr, &nlen);
@@ -242,6 +230,7 @@ static CL_Obj bi_make_package(CL_Obj *args, int nargs)
         const char *nick_name;
         uint32_t nick_len;
 
+        nick_designator = plain_name(nick_designator);
         get_name_str(nick_designator, &nick_name, &nick_len);
         nick_str = cl_make_string(nick_name, nick_len);
         /* Re-read the pair from the protected cursor: cl_make_string above
@@ -265,7 +254,6 @@ static CL_Obj bi_find_package(CL_Obj *args, int nargs)
 
     if (CL_PACKAGE_P(args[0])) return args[0];
 
-    if (name_exceeds_bytes(args[0])) return CL_NIL;
     args[0] = plain_name(args[0]);
     get_name_str(args[0], &name, &len);
     return cl_find_package(name, len);
@@ -345,7 +333,7 @@ static CL_Obj bi_rename_package(CL_Obj *args, int nargs)
         CL_GC_PROTECT(nick_list);
         CL_GC_PROTECT(rest);
         while (!CL_NULL_P(rest)) {
-            CL_Obj nick = cl_car(rest);
+            CL_Obj nick = plain_name(cl_car(rest));
             const char *nstr;
             uint32_t nlen;
             get_name_str(nick, &nstr, &nlen);
@@ -510,15 +498,8 @@ static CL_Obj bi_find_symbol(CL_Obj *args, int nargs)
     int status;
     CL_Obj sym;
 
-    if (NAME_STRING_P(args[0])) {
-        if (name_exceeds_bytes(args[0])) {   /* no symbol has such a name */
-            cl_mv_count = 2;
-            cl_mv_values[0] = CL_NIL;
-            cl_mv_values[1] = CL_NIL;
-            return CL_NIL;
-        }
+    if (NAME_STRING_P(args[0]))
         args[0] = plain_name(args[0]);
-    }
     if (!CL_STRING_P(args[0])) {
         cl_error(CL_ERR_TYPE, "FIND-SYMBOL: name must be a string");
         return CL_NIL;
@@ -568,7 +549,7 @@ static CL_Obj bi_intern(CL_Obj *args, int nargs)
     char namebuf[256];
     char *heapname = NULL;
 
-    if (!CL_ANY_STRING_P(args[0])) {
+    if (!NAME_STRING_P(args[0])) {
         cl_error(CL_ERR_TYPE, "INTERN: name must be a string");
         return CL_NIL;
     }
@@ -577,25 +558,17 @@ static CL_Obj bi_intern(CL_Obj *args, int nargs)
      * args[0]'s character data lives in the moving heap; cl_intern_in /
      * cl_find_symbol_with_status allocate (and may compact), which would
      * relocate args[0] and dangle a raw s->data pointer — interning a
-     * garbage name.  A wide string (e.g. from (make-array n :element-type
-     * 'character), as alexandria's SYMBOLICATE uses) is narrowed here too;
-     * amilisp's symbol table is byte-based and names are overwhelmingly
-     * ASCII/Latin-1, which round-trips exactly. */
-    {
-        uint32_t i;
-        len = cl_string_length(args[0]);
-        if (len < sizeof(namebuf)) {
-            name = namebuf;
-        } else {
-            heapname = (char *)platform_alloc(len + 1);
-            if (!heapname) {
-                cl_error(CL_ERR_STORAGE, "INTERN: out of memory for name");
-                return CL_NIL;
-            }
-            name = heapname;
+     * garbage name. */
+    name = namebuf;
+    len = cl_name_bytes(args[0], namebuf, sizeof(namebuf));
+    if (len > sizeof(namebuf)) {
+        heapname = (char *)platform_alloc(len);
+        if (!heapname) {
+            cl_error(CL_ERR_STORAGE, "INTERN: out of memory for name");
+            return CL_NIL;
         }
-        for (i = 0; i < len; i++)
-            ((char *)name)[i] = (char)cl_string_char_at(args[0], i);
+        cl_name_bytes(args[0], heapname, len);
+        name = heapname;
     }
 
     pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
@@ -649,7 +622,7 @@ static CL_Obj bi_package_name(CL_Obj *args, int nargs)
     CL_Obj pkg = coerce_to_package(args[0]);
     CL_Package *p = (CL_Package *)CL_OBJ_TO_PTR(pkg);
     (void)nargs;
-    return p->name;
+    return cl_name_to_string(p->name);
 }
 
 /* (package-use-list package) */
@@ -667,7 +640,7 @@ static CL_Obj bi_package_nicknames(CL_Obj *args, int nargs)
     CL_Obj pkg = coerce_to_package(args[0]);
     CL_Package *p = (CL_Package *)CL_OBJ_TO_PTR(pkg);
     (void)nargs;
-    return p->nicknames;
+    return cl_names_to_strings(p->nicknames, 0);
 }
 
 /* (list-all-packages) */
@@ -783,7 +756,7 @@ static CL_Obj bi_package_local_nicknames(CL_Obj *args, int nargs)
     CL_Obj pkg = coerce_to_package(args[0]);
     CL_Package *p = (CL_Package *)CL_OBJ_TO_PTR(pkg);
     (void)nargs;
-    return p->local_nicknames;
+    return cl_names_to_strings(p->local_nicknames, 1);
 }
 
 /* (add-package-local-nickname nick-name target-package &optional package) */
@@ -932,7 +905,6 @@ static CL_Obj bi_find_all_symbols(CL_Obj *args, int nargs)
     CL_Obj nsym;
     (void)nargs;
 
-    if (name_exceeds_bytes(args[0])) return CL_NIL;
     args[0] = plain_name(args[0]);
     get_name_str(args[0], &name, &len);
 

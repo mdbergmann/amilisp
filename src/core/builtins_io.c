@@ -2583,10 +2583,17 @@ static CL_Obj bi_gensym(CL_Obj *args, int n)
         use_counter = 1;
     } else {
         CL_Obj arg = args[0];
+        /* The bytes of a name and digits after them are a name again. */
+        if (CL_ANY_STRING_P(arg) || CL_STRING_VECTOR_P(arg))
+            arg = cl_string_to_name(arg);
         if (CL_STRING_P(arg)) {
             CL_String *s = (CL_String *)CL_OBJ_TO_PTR(arg);
             uint32_t slen = s->length;
-            if (slen > sizeof(buf) - 64) slen = sizeof(buf) - 64;
+            if (slen > sizeof(buf) - 64) {
+                slen = sizeof(buf) - 64;
+                if (!cl_name_plain_p(arg))      /* not inside a character */
+                    while (((unsigned char)s->data[slen] & 0xC0) == 0x80) slen--;
+            }
             memcpy(buf, s->data, slen);
             prefix_len = (int)slen;
             use_counter = 1;
@@ -2639,7 +2646,7 @@ static CL_Obj bi_gentemp(CL_Obj *args, int n)
 {
     const char *prefix = "T";
     CL_Obj package;
-    char buf[64];
+    char buf[256];
     int plen;
     char char_pkg_name[2]; /* for character package designator */
 
@@ -2647,6 +2654,8 @@ static CL_Obj bi_gentemp(CL_Obj *args, int n)
         /* CLHS: prefix must be a STRING; anything else (including NIL)
          * is a TYPE-ERROR.  The ansi-test gentemp.error.1 walks
          * *mini-universe* and expects every non-string value to error. */
+        if (CL_ANY_STRING_P(args[0]) || CL_STRING_VECTOR_P(args[0]))
+            args[0] = cl_string_to_name(args[0]);
         if (!CL_STRING_P(args[0]))
             cl_signal_type_error(args[0], "STRING", "GENTEMP");
         {
@@ -2688,7 +2697,13 @@ static CL_Obj bi_gentemp(CL_Obj *args, int n)
 
     for (;;) {
         uint32_t cnt = platform_atomic_inc(&gentemp_counter) - 1;
-        plen = snprintf(buf, sizeof(buf), "%s%lu", prefix, (unsigned long)cnt);
+        int keep = 0;
+        while (keep < 240 && prefix[keep]) keep++;
+        if ((unsigned char)prefix[0] == CL_NAME_MARK && prefix[keep])
+            while (((unsigned char)prefix[keep] & 0xC0) == 0x80)
+                keep--;                 /* not inside a character */
+        plen = snprintf(buf, sizeof(buf), "%.*s%lu", keep, prefix,
+                        (unsigned long)cnt);
         /* Skip names already present to match CLHS guarantee of a new symbol */
         if (CL_NULL_P(cl_package_find_symbol(buf, (uint32_t)plen, package)))
             return cl_intern_in(buf, (uint32_t)plen, package);
@@ -3947,6 +3962,11 @@ static const char *module_name_cstr(CL_Obj arg, uint32_t *len_out, char *charbuf
     if (CL_SYMBOL_P(arg)) {
         CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(arg);
         CL_String *name = (CL_String *)CL_OBJ_TO_PTR(s->name);
+        /* A wide name is UTF-8 after its mark, as a character is below. */
+        if (!cl_name_plain_p(s->name)) {
+            *len_out = name->length - 1;
+            return name->data + 1;
+        }
         *len_out = name->length;
         return name->data;
     }

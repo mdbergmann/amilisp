@@ -587,6 +587,120 @@ static CL_Obj try_parse_float(const char *buf, int len)
     return cl_make_single_float((float)val);
 }
 
+/* The symbol for a token that is not a number: SYM_NAME in the package before
+ * the colon at COLON_POS, a keyword (0), or in the current package (-1).  Both
+ * are name bytes (string_utils.h), terminated. */
+static CL_Obj resolve_token(int colon_pos, const char *pkg_name, uint32_t pkg_len,
+                            const char *sym_name, int sym_len,
+                            int double_colon, int has_escape)
+{
+    if (colon_pos == 0)
+        return cl_intern_keyword(sym_name, (uint32_t)sym_len);
+
+    /* Package-qualified symbol (pkg:sym or pkg::sym) */
+    if (colon_pos > 0) {
+        CL_Obj package;
+
+        /* pkg::|| names the symbol with the empty name. */
+        if (sym_len <= 0 && !has_escape) {
+            if (read_suppress) return CL_NIL;
+            cl_reader_error(CL_ERR_PARSE, "Missing symbol name after package qualifier");
+        }
+
+        package = cl_find_package(pkg_name, pkg_len);
+        if (CL_NULL_P(package)) {
+            if (read_suppress) return CL_NIL;
+            cl_reader_error(CL_ERR_PARSE, "Package %s not found", pkg_name);
+        }
+
+        if (double_colon) {
+            /* pkg::sym — intern as internal symbol */
+            return cl_intern_in(sym_name, (uint32_t)sym_len, package);
+        } else {
+            /* pkg:sym — look up external symbol only.
+             * Use cl_find_symbol_with_status so that CL:NIL (whose
+             * symbol value IS CL_NIL) is distinguished from "not found"
+             * (which also returns CL_NIL). */
+            int status = 0;
+            CL_Obj sym;
+            /* Sampled BEFORE the lookup on purpose.  A shed package
+             * (SAVE-IMAGE :SHAKE-BINDINGS) resolves only the names
+             * referenced before the image was saved, and saying so turns
+             * an apparent typo into an actionable message — but asking
+             * afterwards would mean reading `package`, an unprotected
+             * local, across a call that allocates whenever it
+             * materialises an inherited name.  Any allocation may
+             * compact, which would leave that local stale.  Two loads
+             * here, no lock, no GC window. */
+            int shed_pkg = cl_bindtab_shed_p(package);
+            sym = cl_find_symbol_with_status(sym_name, (uint32_t)sym_len, package, &status);
+            if (status != 2) {
+                if (read_suppress) return CL_NIL;
+                /* The hint is only true when status is 0 (no entry
+                 * found anywhere): shedding drops a package's own
+                 * lazy blob outright, so a name it would have held
+                 * turns into a clean miss, never a status 1
+                 * (:INTERNAL) or 3 (:INHERITED) hit.  Attaching the
+                 * hint to those would blame shedding for a miss it
+                 * cannot cause — e.g. a name materialised through a
+                 * used package's still-lazy table (:INHERITED). */
+                if (shed_pkg && status == 0)
+                    cl_reader_error(CL_ERR_PARSE,
+                             "Symbol %s not exported from %s - that package's "
+                             "binding table was shed by SAVE-IMAGE "
+                             ":SHAKE-BINDINGS, so only names referenced before "
+                             "the image was saved exist in it",
+                             sym_name, pkg_name);
+                cl_reader_error(CL_ERR_PARSE, "Symbol %s not exported from %s",
+                         sym_name, pkg_name);
+            }
+            return sym;
+        }
+    }
+
+    /* Regular symbol.  NIL needs no case of its own: interning it yields the
+     * NIL constant wherever CL:NIL is accessible, and the package's own
+     * symbol where it is not. */
+    return cl_intern(sym_name, (uint32_t)sym_len);
+}
+
+/* The name bytes of the token characters FROM..TO, terminated. */
+static uint32_t token_name(const char *buf, const uint16_t *high, int from,
+                           int to, char *out, uint32_t size)
+{
+#ifdef CL_WIDE_STRINGS
+    CL_Obj str = cl_make_wide_string(NULL, (uint32_t)(to - from));
+#else
+    CL_Obj str = cl_make_string(NULL, (uint32_t)(to - from));
+#endif
+    uint32_t n;
+    int i;
+    for (i = from; i < to; i++)
+        cl_string_set_char_at(str, (uint32_t)(i - from),
+                              ((high ? high[i] : 0) << 8) | (unsigned char)buf[i]);
+    n = cl_name_bytes(str, out, size - 1);
+    out[n] = '\0';
+    return n;
+}
+
+/* resolve_token for a token whose characters are not its name bytes.  Apart,
+ * so that other tokens do not pay for the buffer: 255 characters of up to 4
+ * bytes, two marks, two terminators. */
+static CL_NOINLINE CL_Obj resolve_encoded_token(const char *buf,
+                                                const uint16_t *high,
+                                                int colon_pos, int pkg_end,
+                                                int sym_start, int len,
+                                                int double_colon, int has_escape)
+{
+    char names[255 * 4 + 4];
+    uint32_t pkg_len = token_name(buf, high, 0, pkg_end, names, sizeof(names));
+    char *sym = names + pkg_len + 1;
+    uint32_t sym_len = token_name(buf, high, sym_start, len, sym,
+                                  (uint32_t)sizeof(names) - pkg_len - 1);
+    return resolve_token(colon_pos, names, pkg_len, sym, (int)sym_len,
+                         double_colon, has_escape);
+}
+
 /* Read an atom (number, symbol, keyword).
  *
  * If prefix is non-NULL, the first prefix_len characters are seeded into the
@@ -597,6 +711,12 @@ static CL_Obj try_parse_float(const char *buf, int len)
 static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
 {
     char buf[256];
+#ifdef CL_WIDE_STRINGS
+    uint16_t high[256];     /* character code / 256; set for a wide token */
+#else
+    const uint16_t *high = NULL;
+#endif
+    int wide = 0;           /* a character above #xFF was read */
     int len = 0;
     int ch;
     int is_number = 1;
@@ -630,6 +750,17 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
         cl_reader_error(CL_ERR_PARSE, \
             "Token longer than 255 characters (symbol/number limit)"); \
     } while (0)
+#ifdef CL_WIDE_STRINGS
+#define ATOM_PUT(c) \
+    do { \
+        int put_ch = (c); \
+        if (put_ch > 0xFF && !wide) { wide = 1; memset(high, 0, sizeof(high)); } \
+        if (wide) high[len] = (uint16_t)(put_ch >> 8); \
+        buf[len++] = (char)put_ch; \
+    } while (0)
+#else
+#define ATOM_PUT(c) (buf[len++] = (char)(c))
+#endif
     for (;;) {
         ch = read_char();
         if (ch < 0) break;  /* EOF */
@@ -651,7 +782,7 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
                     if (ch < 0) break;
                 }
                 ATOM_CAP_CHECK();
-                buf[len++] = (char)ch;  /* NO case conversion */
+                ATOM_PUT(ch);  /* NO case conversion */
             }
             continue;
         }
@@ -662,7 +793,7 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
             ch = read_char();
             if (ch < 0) break;
             ATOM_CAP_CHECK();
-            buf[len++] = (char)ch;  /* NO case conversion */
+            ATOM_PUT(ch);  /* NO case conversion */
             continue;
         }
 
@@ -675,8 +806,9 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
             if (colon_pos < 0) colon_pos = len;
             else if (len == colon_pos + 1) double_colon = 1;
         }
-        buf[len++] = (char)cl_ascii_toupper(ch);
+        ATOM_PUT(cl_ascii_toupper(ch));
     }
+#undef ATOM_PUT
 #undef ATOM_CAP_CHECK
     buf[len] = '\0';
 
@@ -703,7 +835,7 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
      * but still honor the keyword (':foo) and pkg:sym prefixes, otherwise
      * forms like ':|abcdefg|' get interned as a CL-USER symbol named
      * ":abcdefg" instead of a keyword |abcdefg|. */
-    if (has_escape) goto check_keyword;
+    if (has_escape || wide) goto check_keyword;
 
     /* Check for number: optional sign followed by digits */
     i = 0;
@@ -823,87 +955,21 @@ check_keyword:
      * that is also what keeps `no-such-pkg:sym` from signalling. */
     if (read_suppress) return CL_NIL;
 
-    /* Check for keyword */
-    if (colon_pos == 0) {
-        return cl_intern_keyword(buf + 1, (uint32_t)(len - 1));
-    }
-
-    /* Check for package-qualified symbol (pkg:sym or pkg::sym) */
     {
-        if (colon_pos > 0) {
-            char pkg_name[256];
-            char sym_name[256];
-            CL_Obj package;
-            int sym_start = double_colon ? colon_pos + 2 : colon_pos + 1;
-            int sym_len = len - sym_start;
-
-            /* pkg::|| names the symbol with the empty name. */
-            if (sym_len <= 0 && !has_escape) {
-                if (read_suppress) return CL_NIL;
-                cl_reader_error(CL_ERR_PARSE, "Missing symbol name after package qualifier");
-            }
-
-            memcpy(pkg_name, buf, (uint32_t)colon_pos);
-            pkg_name[colon_pos] = '\0';
-            memcpy(sym_name, buf + sym_start, (uint32_t)sym_len);
-            sym_name[sym_len] = '\0';
-
-            package = cl_find_package(pkg_name, (uint32_t)colon_pos);
-            if (CL_NULL_P(package)) {
-                if (read_suppress) return CL_NIL;
-                cl_reader_error(CL_ERR_PARSE, "Package %s not found", pkg_name);
-            }
-
-            if (double_colon) {
-                /* pkg::sym — intern as internal symbol */
-                return cl_intern_in(sym_name, (uint32_t)sym_len, package);
-            } else {
-                /* pkg:sym — look up external symbol only.
-                 * Use cl_find_symbol_with_status so that CL:NIL (whose
-                 * symbol value IS CL_NIL) is distinguished from "not found"
-                 * (which also returns CL_NIL). */
-                int status = 0;
-                CL_Obj sym;
-                /* Sampled BEFORE the lookup on purpose.  A shed package
-                 * (SAVE-IMAGE :SHAKE-BINDINGS) resolves only the names
-                 * referenced before the image was saved, and saying so turns
-                 * an apparent typo into an actionable message — but asking
-                 * afterwards would mean reading `package`, an unprotected
-                 * local, across a call that allocates whenever it
-                 * materialises an inherited name.  Any allocation may
-                 * compact, which would leave that local stale.  Two loads
-                 * here, no lock, no GC window. */
-                int shed_pkg = cl_bindtab_shed_p(package);
-                sym = cl_find_symbol_with_status(sym_name, (uint32_t)sym_len, package, &status);
-                if (status != 2) {
-                    if (read_suppress) return CL_NIL;
-                    /* The hint is only true when status is 0 (no entry
-                     * found anywhere): shedding drops a package's own
-                     * lazy blob outright, so a name it would have held
-                     * turns into a clean miss, never a status 1
-                     * (:INTERNAL) or 3 (:INHERITED) hit.  Attaching the
-                     * hint to those would blame shedding for a miss it
-                     * cannot cause — e.g. a name materialised through a
-                     * used package's still-lazy table (:INHERITED). */
-                    if (shed_pkg && status == 0)
-                        cl_reader_error(CL_ERR_PARSE,
-                                 "Symbol %s not exported from %s - that package's "
-                                 "binding table was shed by SAVE-IMAGE "
-                                 ":SHAKE-BINDINGS, so only names referenced before "
-                                 "the image was saved exist in it",
-                                 sym_name, pkg_name);
-                    cl_reader_error(CL_ERR_PARSE, "Symbol %s not exported from %s",
-                             sym_name, pkg_name);
-                }
-                return sym;
-            }
-        }
+        int sym_start = colon_pos < 0 ? 0 : colon_pos + 1 + double_colon;
+        int pkg_len = colon_pos < 0 ? 0 : colon_pos;
+        if (colon_pos == 0) sym_start = 1;
+        if (wide || (unsigned char)buf[0] == CL_NAME_MARK ||
+            (unsigned char)buf[sym_start] == CL_NAME_MARK)
+            return resolve_encoded_token(buf, wide ? high : NULL, colon_pos,
+                                         pkg_len, sym_start, len,
+                                         double_colon, has_escape);
+        /* The first colon ends the package name. */
+        if (colon_pos >= 0) buf[colon_pos] = '\0';
+        return resolve_token(colon_pos, buf, (uint32_t)pkg_len,
+                             buf + sym_start, len - sym_start,
+                             double_colon, has_escape);
     }
-
-    /* Regular symbol.  NIL needs no case of its own: interning it yields the
-     * NIL constant wherever CL:NIL is accessible, and the package's own
-     * symbol where it is not. */
-    return cl_intern(buf, (uint32_t)len);
 }
 
 /* Per-thread stash for read_string's heap-grown buffer (see below).  Indexed
@@ -1166,6 +1232,118 @@ static CL_NOINLINE CL_Obj read_bit_vector(void)
     return bvobj;
 }
 
+/* #:sym — uninterned symbol.  Per CLHS 2.4.8.5, within a
+ * single call to READ, all #:foo with the same name must
+ * denote the *same* uninterned symbol.  We track this via
+ * CT->rd_uninterned (alist of (name-string . symbol)),
+ * saved/restored around each cl_read_from_stream call. */
+static CL_NOINLINE CL_Obj read_uninterned_symbol(void)
+{
+    char sym_buf[256];
+#ifdef CL_WIDE_STRINGS
+    uint16_t high[256];     /* as in read_atom_with_prefix */
+#else
+    const uint16_t *high = NULL;
+#endif
+    int wide = 0;
+    int sym_len = 0;
+    int ch2;
+    int sym_has_escape = 0;
+    CL_Obj name_str, new_sym, cell;
+    CL_Readtable *rt = cl_readtable_current();
+#ifdef CL_WIDE_STRINGS
+#define SYM_PUT(c) \
+    do { \
+        int put_ch = (c); \
+        if (put_ch > 0xFF && !wide) { wide = 1; memset(high, 0, sizeof(high)); } \
+        if (wide) high[sym_len] = (uint16_t)(put_ch >> 8); \
+        sym_buf[sym_len++] = (char)put_ch; \
+    } while (0)
+#else
+#define SYM_PUT(c) (sym_buf[sym_len++] = (char)(c))
+#endif
+    for (;;) {
+        ch2 = read_char();
+        if (ch2 < 0) break;  /* EOF */
+        /* Multiple escape: |...| — read literally with no
+         * case folding (CLHS 2.4.8.5 / 2.3.4).  An empty pair
+         * |...| is a valid zero-length name segment. */
+        if (ch2 < CL_RT_CHARS &&
+            rt->syntax[ch2] == CL_CHAR_MULTI_ESCAPE) {
+            sym_has_escape = 1;
+            for (;;) {
+                ch2 = read_char();
+                if (ch2 < 0) {
+                    cl_reader_error(CL_ERR_PARSE,
+                        "Unterminated | in symbol name");
+                    return CL_NIL;
+                }
+                if (ch2 < CL_RT_CHARS &&
+                    rt->syntax[ch2] == CL_CHAR_MULTI_ESCAPE)
+                    break;  /* closing | */
+                if (ch2 < CL_RT_CHARS &&
+                    rt->syntax[ch2] == CL_CHAR_ESCAPE) {
+                    ch2 = read_char();
+                    if (ch2 < 0) break;
+                }
+                if (sym_len >= 255)
+                    cl_reader_error(CL_ERR_PARSE,
+                        "#: symbol name longer than 255 characters");
+                SYM_PUT(ch2);
+            }
+            continue;
+        }
+        /* Single escape: \ — next char literal, no case folding. */
+        if (ch2 < CL_RT_CHARS && rt->syntax[ch2] == CL_CHAR_ESCAPE) {
+            sym_has_escape = 1;
+            ch2 = read_char();
+            if (ch2 < 0) break;
+            if (sym_len >= 255)
+                cl_reader_error(CL_ERR_PARSE,
+                    "#: symbol name longer than 255 characters");
+            SYM_PUT(ch2);
+            continue;
+        }
+        if (is_delimiter(ch2)) { unread_char(ch2); break; }
+        if (sym_len >= 255)
+            cl_reader_error(CL_ERR_PARSE,
+                "#: symbol name longer than 255 characters");
+        SYM_PUT(cl_ascii_toupper(ch2));
+    }
+    sym_buf[sym_len] = '\0';
+#undef SYM_PUT
+    if (sym_len == 0 && !sym_has_escape) {
+        if (read_suppress) return CL_NIL;
+        cl_reader_error(CL_ERR_PARSE, "Missing symbol name after #:");
+    }
+    if (wide || (unsigned char)sym_buf[0] == CL_NAME_MARK) {
+        char name[255 * 4 + 2];
+        uint32_t n = token_name(sym_buf, wide ? high : NULL, 0, sym_len,
+                                name, sizeof(name));
+        name_str = cl_make_string(name, n);
+    } else
+        name_str = cl_make_string(sym_buf, (uint32_t)sym_len);
+    /* Look up by name in the per-read alist. */
+    {
+        CL_String *name = (CL_String *)CL_OBJ_TO_PTR(name_str);
+        CL_Obj p;
+        for (p = rd_uninterned; !CL_NULL_P(p); p = cl_cdr(p)) {
+            CL_String *nm = (CL_String *)CL_OBJ_TO_PTR(cl_car(cl_car(p)));
+            if (nm->length == name->length &&
+                memcmp(nm->data, name->data, name->length) == 0)
+                return cl_cdr(cl_car(p));
+        }
+    }
+    CL_GC_PROTECT(name_str);
+    new_sym = cl_make_uninterned_symbol(name_str);
+    CL_GC_PROTECT(new_sym);
+    cell = cl_cons(name_str, new_sym);
+    CL_GC_PROTECT(cell);
+    rd_uninterned = cl_cons(cell, rd_uninterned);
+    CL_GC_UNPROTECT(3);
+    return new_sym;
+}
+
 /* Call a user-installed reader macro function.  One that returns no values
  * has read nothing (CLHS 2.2, 2.4.4: the way a comment macro is written), and
  * the reader goes on with the next object. */
@@ -1391,99 +1569,7 @@ static CL_Obj read_expr_from(int ch)
             return CL_MAKE_CHAR(ch);
         }
         if (ch == ':') {
-            /* #:sym — uninterned symbol.  Per CLHS 2.4.8.5, within a
-             * single call to READ, all #:foo with the same name must
-             * denote the *same* uninterned symbol.  We track this via
-             * CT->rd_uninterned (alist of (name-string . symbol)),
-             * saved/restored around each cl_read_from_stream call. */
-            char sym_buf[256];
-            int sym_len = 0;
-            int ch2;
-            int sym_has_escape = 0;
-            CL_Obj name_str, new_sym, cell;
-            CL_Readtable *rt = cl_readtable_current();
-            for (;;) {
-                ch2 = read_char();
-                if (ch2 < 0) break;  /* EOF */
-                /* Multiple escape: |...| — read literally with no
-                 * case folding (CLHS 2.4.8.5 / 2.3.4).  An empty pair
-                 * |...| is a valid zero-length name segment. */
-                if (ch2 < CL_RT_CHARS &&
-                    rt->syntax[ch2] == CL_CHAR_MULTI_ESCAPE) {
-                    sym_has_escape = 1;
-                    for (;;) {
-                        ch2 = read_char();
-                        if (ch2 < 0) {
-                            cl_reader_error(CL_ERR_PARSE,
-                                "Unterminated | in symbol name");
-                            return CL_NIL;
-                        }
-                        if (ch2 < CL_RT_CHARS &&
-                            rt->syntax[ch2] == CL_CHAR_MULTI_ESCAPE)
-                            break;  /* closing | */
-                        if (ch2 < CL_RT_CHARS &&
-                            rt->syntax[ch2] == CL_CHAR_ESCAPE) {
-                            ch2 = read_char();
-                            if (ch2 < 0) break;
-                        }
-                        if (sym_len >= 255)
-                            cl_reader_error(CL_ERR_PARSE,
-                                "#: symbol name longer than 255 characters");
-                        sym_buf[sym_len++] = (char)ch2;
-                    }
-                    continue;
-                }
-                /* Single escape: \ — next char literal, no case folding. */
-                if (ch2 < CL_RT_CHARS && rt->syntax[ch2] == CL_CHAR_ESCAPE) {
-                    sym_has_escape = 1;
-                    ch2 = read_char();
-                    if (ch2 < 0) break;
-                    if (sym_len >= 255)
-                        cl_reader_error(CL_ERR_PARSE,
-                            "#: symbol name longer than 255 characters");
-                    sym_buf[sym_len++] = (char)ch2;
-                    continue;
-                }
-                if (is_delimiter(ch2)) { unread_char(ch2); break; }
-                if (sym_len >= 255)
-                    cl_reader_error(CL_ERR_PARSE,
-                        "#: symbol name longer than 255 characters");
-                sym_buf[sym_len++] = (char)cl_ascii_toupper(ch2);
-            }
-            sym_buf[sym_len] = '\0';
-            if (sym_len == 0 && !sym_has_escape) {
-                if (read_suppress) return CL_NIL;
-                cl_reader_error(CL_ERR_PARSE, "Missing symbol name after #:");
-            }
-            /* Look up by name in the per-read alist. */
-            {
-                CL_Obj p = rd_uninterned;
-                while (!CL_NULL_P(p)) {
-                    CL_Obj pair = cl_car(p);
-                    CL_Obj nm   = cl_car(pair);
-                    if (CL_ANY_STRING_P(nm) &&
-                        cl_string_length(nm) == (uint32_t)sym_len) {
-                        uint32_t i;
-                        int match = 1;
-                        for (i = 0; i < (uint32_t)sym_len; i++) {
-                            if ((char)cl_string_char_at(nm, i) != sym_buf[i]) {
-                                match = 0; break;
-                            }
-                        }
-                        if (match) return cl_cdr(pair);
-                    }
-                    p = cl_cdr(p);
-                }
-            }
-            name_str = cl_make_string(sym_buf, (uint32_t)sym_len);
-            CL_GC_PROTECT(name_str);
-            new_sym = cl_make_uninterned_symbol(name_str);
-            CL_GC_PROTECT(new_sym);
-            cell = cl_cons(name_str, new_sym);
-            CL_GC_PROTECT(cell);
-            rd_uninterned = cl_cons(cell, rd_uninterned);
-            CL_GC_UNPROTECT(3);
-            return new_sym;
+            return read_uninterned_symbol();
         }
         if (ch == '+' || ch == '-') {
             /* #+ / #- feature conditionals.

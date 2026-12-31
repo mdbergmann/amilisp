@@ -6,6 +6,7 @@
  * defvar, defparameter, defun, defmacro.
  */
 
+#include "string_utils.h"
 #include "compiler_internal.h"
 #include "../platform/platform_thread.h"
 #include <stdio.h>
@@ -3138,28 +3139,23 @@ void compile_time(CL_Compiler *c, CL_Obj form)
 void compile_in_package(CL_Compiler *c, CL_Obj form)
 {
     /* (in-package name) where name is a symbol or string */
-    CL_Obj name_form = cl_car(cl_cdr(form));
+    CL_Obj name = cl_car(cl_cdr(form));
     CL_Obj pkg;
-    const char *name_str;
-    uint32_t name_len;
+    CL_String *s;
     int idx;
 
     /* Resolve package name at compile time */
-    if (CL_SYMBOL_P(name_form)) {
-        CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(name_form);
-        CL_String *sname = (CL_String *)CL_OBJ_TO_PTR(sym->name);
-        name_str = sname->data;
-        name_len = sname->length;
-    } else if (CL_STRING_P(name_form)) {
-        CL_String *s = (CL_String *)CL_OBJ_TO_PTR(name_form);
-        name_str = s->data;
-        name_len = s->length;
-    } else {
+    if (CL_SYMBOL_P(name))
+        name = ((CL_Symbol *)CL_OBJ_TO_PTR(name))->name;
+    else if (CL_ANY_STRING_P(name))
+        name = cl_string_to_name(name);
+    else {
         cl_error(CL_ERR_TYPE, "IN-PACKAGE: expected symbol or string");
         return;
     }
 
-    pkg = cl_find_package(name_str, name_len);
+    s = (CL_String *)CL_OBJ_TO_PTR(name);
+    pkg = cl_find_package(s->data, s->length);
     if (!CL_NULL_P(pkg)) {
         /* Fast path: package known at compile time.  Set cl_current_package
          * so subsequent forms in the same compilation unit (e.g. inside a
@@ -3179,11 +3175,10 @@ void compile_in_package(CL_Compiler *c, CL_Obj form)
      * amilisp::%set-current-package so the lookup-and-error happens at the
      * point this form is actually executed. */
     {
-        CL_Obj name_str_obj = cl_make_string(name_str, name_len);
+        int name_idx = cl_add_constant(c, cl_name_to_string(name));
         CL_Obj setter_sym = cl_intern_in("%SET-CURRENT-PACKAGE", 20,
                                          cl_package_amilisp);
         int setter_idx = cl_add_constant(c, setter_sym);
-        int name_idx = cl_add_constant(c, name_str_obj);
         cl_emit(c, OP_FLOAD);
         cl_emit_u16(c, (uint16_t)setter_idx);
         cl_emit(c, OP_CONST);

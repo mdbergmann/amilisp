@@ -56,6 +56,207 @@ CL_Obj cl_string_copy(CL_Obj str)
     }
 }
 
+/* --- Symbol and package names (see string_utils.h) --- */
+
+/* UTF-8 without the checks of cl_utf8_encode: CODE-CHAR makes surrogates
+ * too, and every character needs an encoding of its own. */
+static uint32_t name_put_char(int ch, char *out)
+{
+    uint32_t c = (uint32_t)ch;
+    if (c < 0x80) {
+        out[0] = (char)c;
+        return 1;
+    }
+    if (c < 0x800) {
+        out[0] = (char)(0xC0 | (c >> 6));
+        out[1] = (char)(0x80 | (c & 0x3F));
+        return 2;
+    }
+    if (c < 0x10000) {
+        out[0] = (char)(0xE0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (c >> 18));
+    out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+uint32_t cl_name_next_char(const char *p, const char *end, int *wide, int *ch)
+{
+    const unsigned char *s = (const unsigned char *)p;
+    uint32_t avail = (uint32_t)(end - p), used = 0, n, i;
+    int c;
+
+    if (*s == CL_NAME_MARK && avail > 1) {
+        *wide = 1;
+        s++; avail--; used = 1;
+    }
+    c = *s;
+    n = !*wide || c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 1;
+    if (n > avail) n = 1;
+    for (i = 1; i < n; i++)
+        if ((s[i] & 0xC0) != 0x80) n = 1;
+    if (n > 1) {
+        c &= 0x7F >> n;
+        for (i = 1; i < n; i++) c = (c << 6) | (s[i] & 0x3F);
+    }
+    *ch = c;
+    return used + n;
+}
+
+int cl_name_mark_at(const char *p, const char *end)
+{
+    const unsigned char *s = (const unsigned char *)p + 1;
+    const unsigned char *e = (const unsigned char *)end;
+
+    while (s < e && *s != CL_NAME_MARK) {
+        uint32_t i, n;
+        if (*s < 0x80) { s++; continue; }
+        n = *s < 0xC2 ? 0 : *s < 0xE0 ? 2 : *s < 0xF0 ? 3 : *s < 0xF5 ? 4 : 0;
+        if (n == 0 || n > (uint32_t)(e - s)) return 0;
+        for (i = 1; i < n; i++)
+            if ((s[i] & 0xC0) != 0x80) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Decode the bytes P..END; the characters go to OUT unless it is CL_NIL.
+ * Returns their number and stores the highest code in *MAX.  With MESSAGE the
+ * bytes are text around names: a CL_NAME_MARK may be a plain character, and
+ * a wide build reads the rest as UTF-8 (a file name) or, where it is not
+ * valid as that, as the characters of a plain name. */
+static uint32_t name_decode(const char *p, const char *end, CL_Obj out, int *max,
+                            int message)
+{
+    uint32_t n = 0;
+    int wide = 0, ch;
+#ifdef CL_WIDE_STRINGS
+    wide = message;
+#endif
+    *max = 0;
+    while (p < end) {
+        if (message && (unsigned char)*p == CL_NAME_MARK &&
+            !cl_name_mark_at(p, end)) {
+            ch = CL_NAME_MARK;
+            p++;
+        } else {
+            p += cl_name_next_char(p, end, &wide, &ch);
+        }
+        if (ch > *max) *max = ch;
+        if (!CL_NULL_P(out)) cl_string_set_char_at(out, n, ch);
+        n++;
+    }
+    return n;
+}
+
+uint32_t cl_name_bytes(CL_Obj str, char *buf, uint32_t size)
+{
+    int is_char = CL_CHAR_P(str);
+    uint32_t len = is_char ? 1 : cl_string_length(str);
+    uint32_t i, n = 0;
+    int encode = 0;
+
+#define NAME_CH(i) (is_char ? (int)CL_CHAR_VAL(str) : cl_string_char_at(str, i))
+    for (i = 0; i < len && !encode; i++) {
+        int ch = NAME_CH(i);
+        encode = ch > 0xFF || (i == 0 && ch == CL_NAME_MARK);
+    }
+#ifndef CL_WIDE_STRINGS
+    /* What cl_name_to_string could not decode is the name already. */
+    if (encode && CL_STRING_P(str)) {
+        CL_String *s = (CL_String *)CL_OBJ_TO_PTR(str);
+        int max;
+        name_decode(s->data, s->data + len, CL_NIL, &max, 0);
+        if (max > 0xFF) encode = 0;
+    }
+#endif
+    if (encode) {
+        if (n < size) buf[n] = (char)CL_NAME_MARK;
+        n++;
+    }
+    for (i = 0; i < len; i++) {
+        char enc[4];
+        uint32_t k, m = 1;
+        if (encode) m = name_put_char(NAME_CH(i), enc);
+        else enc[0] = (char)NAME_CH(i);
+        for (k = 0; k < m; k++, n++)
+            if (n < size) buf[n] = enc[k];
+    }
+#undef NAME_CH
+    return n;
+}
+
+CL_Obj cl_string_to_name(CL_Obj str)
+{
+    CL_Obj name;
+    uint32_t n;
+
+    if (cl_name_plain_p(str)) return str;
+    n = cl_name_bytes(str, NULL, 0);
+    CL_GC_PROTECT(str);
+    name = cl_make_string(NULL, n);
+    CL_GC_UNPROTECT(1);
+    cl_name_bytes(str, ((CL_String *)CL_OBJ_TO_PTR(name))->data, n);
+    return name;
+}
+
+CL_Obj cl_name_to_string(CL_Obj name)
+{
+    CL_String *s;
+    CL_Obj str;
+    uint32_t n;
+    int max;
+
+    if (!CL_STRING_P(name) || cl_name_plain_p(name)) return name;
+    s = (CL_String *)CL_OBJ_TO_PTR(name);
+    n = name_decode(s->data, s->data + s->length, CL_NIL, &max, 0);
+#ifndef CL_WIDE_STRINGS
+    if (max > 0xFF) return name;
+#endif
+    CL_GC_PROTECT(name);
+#ifdef CL_WIDE_STRINGS
+    str = max > 0xFF ? cl_make_wide_string(NULL, n) : cl_make_string(NULL, n);
+#else
+    str = cl_make_string(NULL, n);
+#endif
+    CL_GC_UNPROTECT(1);
+    s = (CL_String *)CL_OBJ_TO_PTR(name);
+    name_decode(s->data, s->data + s->length, str, &max, 0);
+    return str;
+}
+
+CL_Obj cl_message_to_string(const char *msg)
+{
+    uint32_t len = (uint32_t)strlen(msg);
+#ifdef CL_WIDE_STRINGS
+    /* Wide from #x80 on: the report is used as a format control, and FORMAT
+     * reads the bytes of a byte string as UTF-8. */
+    int max;
+    uint32_t n = name_decode(msg, msg + len, CL_NIL, &max, 1);
+    if (max > 0x7F) {
+        CL_Obj str = cl_make_wide_string(NULL, n);
+        name_decode(msg, msg + len, str, &max, 1);
+        return str;
+    }
+#else
+    if (memchr(msg, CL_NAME_MARK, len)) {
+        int max;
+        uint32_t n = name_decode(msg, msg + len, CL_NIL, &max, 1);
+        if (max <= 0xFF) {
+            CL_Obj str = cl_make_string(NULL, n);
+            name_decode(msg, msg + len, str, &max, 1);
+            return str;
+        }
+    }
+#endif
+    return cl_make_string(msg, len);
+}
+
 uint32_t cl_string_to_utf8(CL_Obj str, char *buf, uint32_t buf_size)
 {
 #ifdef CL_WIDE_STRINGS

@@ -2215,6 +2215,32 @@ static CL_Obj lisp_write_string_fn(void)
 void cl_write_cstring_to_stream_sym(CL_Obj sym, const char *s)
 {
     CL_Obj val;
+    const char *mark;
+
+    /* Each chunk written below can allocate, and SYM is used again after. */
+    CL_GC_PROTECT(sym);
+
+    /* A wide symbol name in the text is UTF-8 but for its mark. */
+    mark = strchr(s, (char)CL_NAME_MARK);
+    while (mark != NULL) {
+        char chunk[128];
+        if (!cl_name_mark_at(mark, mark + strlen(mark))) {
+            mark = strchr(mark + 1, (char)CL_NAME_MARK);
+            continue;           /* the plain character: it stays in the text */
+        }
+        while (s < mark) {
+            size_t n = (size_t)(mark - s);
+            if (n > sizeof(chunk) - 1) n = sizeof(chunk) - 1;
+            memcpy(chunk, s, n);
+            chunk[n] = '\0';
+            cl_write_cstring_to_stream_sym(sym, chunk);
+            s += n;
+        }
+        s = mark + 1;
+        mark = strchr(s, (char)CL_NAME_MARK);
+    }
+    /* Nothing allocates between here and the last read of SYM. */
+    CL_GC_UNPROTECT(1);
     if (CL_NULL_P(sym)) {
         platform_write_string(s);
         return;

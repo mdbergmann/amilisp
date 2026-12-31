@@ -431,6 +431,23 @@ static void out_str_lisp(CL_Obj strobj)
     CL_GC_UNPROTECT(1);
 }
 
+/* Emit a symbol or package name as it is, without *PRINT-CASE*. */
+static void out_name_lisp(CL_Obj name)
+{
+    uint32_t i, len;
+    if (cl_name_plain_p(name)) {
+        out_str_lisp(name);
+        return;
+    }
+    if (!CL_STRING_P(name)) return;
+    name = cl_name_to_string(name);
+    len = cl_string_length(name);
+    CL_GC_PROTECT(name);
+    for (i = 0; i < len; i++)
+        out_char(cl_string_char_at(name, i));
+    CL_GC_UNPROTECT(1);
+}
+
 #ifdef CL_WIDE_STRINGS
 /* Wide-string variant: per code point through out_char (which UTF-8
  * encodes per destination), re-deriving the data pointer from the rooted
@@ -742,6 +759,46 @@ static int symbol_name_needs_bars(const char *name, uint32_t len)
     return only_dots || potential_number_p(name, len);
 }
 
+/* out_symbol_name_lisp for a name that is not stored as it is
+ * (cl_name_plain_p); STR is the string it stands for.  The same rules, by
+ * character: such a name is neither a number nor all dots. */
+static void out_encoded_name_lisp(CL_Obj str, int escape)
+{
+    const CL_Readtable *rt = cl_readtable_current();
+    uint32_t i, len = cl_string_length(str);
+    int pcase = print_case(), bars = 0, word_start = 1;
+
+    for (i = 0; i < len; i++) {
+        int c = cl_string_char_at(str, i);
+        uint8_t syn = cl_readtable_syntax(rt, c);
+        if (c >= 'a' && c <= 'z') {
+            pcase = 0;
+            bars = 1;
+        }
+        if (c <= ' ' || c == 127 || c == ':' ||
+            (syn != CL_CHAR_CONSTITUENT &&
+             !(syn == CL_CHAR_NONTERM_MACRO && i > 0)))
+            bars = 1;
+    }
+    bars = bars && escape;
+    CL_GC_PROTECT(str);
+    if (bars) out_char('|');
+    for (i = 0; i < len; i++) {
+        int c = cl_string_char_at(str, i);
+        if (bars) {
+            if (c == '|' || c == '\\') out_char('\\');
+        } else if (c >= 'A' && c <= 'Z') {
+            if (pcase == 1 || (pcase != 0 && !word_start)) c += 'a' - 'A';
+            word_start = 0;
+        } else {
+            word_start = !(c >= '0' && c <= '9');
+        }
+        out_char(c);
+    }
+    if (bars) out_char('|');
+    CL_GC_UNPROTECT(1);
+}
+
 /* Print the symbol (or package) name NAME_STR, between vertical bars when
  * ESCAPE is set and the bare name would not read back (*print-case* does
  * not apply between bars).
@@ -760,6 +817,10 @@ static void out_symbol_name_lisp(CL_Obj name_str, int escape)
     if (!CL_HEAP_P(name_str) ||
         CL_HDR_TYPE(CL_OBJ_TO_PTR(name_str)) != TYPE_STRING)
         return;
+    if (!cl_name_plain_p(name_str)) {
+        out_encoded_name_lisp(cl_name_to_string(name_str), escape);
+        return;
+    }
     len = ((CL_String *)CL_OBJ_TO_PTR(name_str))->length;
     if (len > (size - 4) / 2) {
         size = 2 * len + 4;
@@ -1334,7 +1395,7 @@ static void print_obj(CL_Obj obj)
         {
             CL_Function *f = (CL_Function *)CL_OBJ_TO_PTR(obj);
             if (!CL_NULL_P(f->name))
-                out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(f->name))->name);
+                out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(f->name))->name);
             else
                 out_str("anonymous");
         }
@@ -1350,7 +1411,7 @@ static void print_obj(CL_Obj obj)
             CL_Closure *cl = (CL_Closure *)CL_OBJ_TO_PTR(obj);
             CL_Bytecode *bc = (CL_Bytecode *)CL_OBJ_TO_PTR(cl->bytecode);
             if (!CL_NULL_P(bc->name))
-                out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(bc->name))->name);
+                out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(bc->name))->name);
             else
                 out_str("anonymous");
         }
@@ -1365,7 +1426,7 @@ static void print_obj(CL_Obj obj)
         {
             CL_Bytecode *bc = (CL_Bytecode *)CL_OBJ_TO_PTR(obj);
             if (!CL_NULL_P(bc->name))
-                out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(bc->name))->name);
+                out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(bc->name))->name);
             else
                 out_str("anonymous");
         }
@@ -1505,7 +1566,7 @@ static void print_obj(CL_Obj obj)
          * name read afterwards goes through the forwarded local. */
         CL_GC_PROTECT(obj);
         out_str("#<PACKAGE ");
-        out_str_lisp(((CL_Package *)CL_OBJ_TO_PTR(obj))->name);
+        out_name_lisp(((CL_Package *)CL_OBJ_TO_PTR(obj))->name);
         out_char('>');
         CL_GC_UNPROTECT(1);
         break;
@@ -1610,9 +1671,13 @@ static void print_obj(CL_Obj obj)
          * out_str_lisp (arena-safe, historical no-*print-case* form). */
         st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
         if (!CL_NULL_P(st->type_desc))
-            out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(st->type_desc))->name);
+            out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(st->type_desc))->name);
         {
-            uint32_t nslots = st->n_slots;
+            uint32_t nslots;
+            /* An encoded type name is decoded into a fresh string, so
+             * printing it can compact. */
+            st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
+            nslots = st->n_slots;
             for (i = 0; i < nslots; i++) {
                 if (pretty && current_column >= margin)
                     pp_newline_indent();
@@ -1620,7 +1685,7 @@ static void print_obj(CL_Obj obj)
                     out_char(' ');
                 if (!CL_NULL_P(slot_names)) {
                     out_char(':');
-                    out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(
+                    out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(
                         cl_car(slot_names)))->name);
                     slot_names = cl_cdr(slot_names);
                 }
@@ -1704,7 +1769,7 @@ static void print_obj(CL_Obj obj)
         out_str("#<CONDITION ");
         cond = (CL_Condition *)CL_OBJ_TO_PTR(obj);
         if (!CL_NULL_P(cond->type_name))
-            out_str_lisp(
+            out_name_lisp(
                 ((CL_Symbol *)CL_OBJ_TO_PTR(cond->type_name))->name);
         else
             out_str("CONDITION");
@@ -1780,7 +1845,7 @@ static void print_obj(CL_Obj obj)
         r = (CL_Restart *)CL_OBJ_TO_PTR(obj);
         if (!CL_NULL_P(r->name)) {
             out_char(' ');
-            out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(
+            out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(
                 ((CL_Restart *)CL_OBJ_TO_PTR(obj))->name))->name);
         }
         out_char('>');
@@ -1935,7 +2000,7 @@ static void print_obj(CL_Obj obj)
         out_str("#<FFI-STUB ");
         fs = (CL_FfiStub *)CL_OBJ_TO_PTR(obj);
         if (CL_SYMBOL_P(fs->name))
-            out_str_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(fs->name))->name);
+            out_name_lisp(((CL_Symbol *)CL_OBJ_TO_PTR(fs->name))->name);
         else
             out_str("anonymous");
         out_str(tail);

@@ -148,7 +148,7 @@ CL_Obj cl_inspect_get_component(CL_Obj obj, int idx, const char **label)
         CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(obj);
         if (idx < 0 || idx > 4) return CL_NIL;
         *label = sym_labels[idx];
-        if (idx == 0) return s->name;
+        if (idx == 0) return cl_name_to_string(s->name);
         if (idx == 1) return (s->value != CL_UNBOUND) ? cl_symbol_value(obj) : CL_NIL;
         if (idx == 2) return (s->function != CL_UNBOUND) ? s->function : CL_NIL;
         if (idx == 3) return s->plist;
@@ -276,8 +276,8 @@ CL_Obj cl_inspect_get_component(CL_Obj obj, int idx, const char **label)
 
     if (CL_PACKAGE_P(obj)) {
         CL_Package *pkg = (CL_Package *)CL_OBJ_TO_PTR(obj);
-        if (idx == 0) { *label = "Name"; return pkg->name; }
-        if (idx == 1) { *label = "Nicknames"; return pkg->nicknames; }
+        if (idx == 0) { *label = "Name"; return cl_name_to_string(pkg->name); }
+        if (idx == 1) { *label = "Nicknames"; return cl_names_to_strings(pkg->nicknames, 0); }
         if (idx == 2) { *label = "Use-list"; return pkg->use_list; }
         return CL_NIL;
     }

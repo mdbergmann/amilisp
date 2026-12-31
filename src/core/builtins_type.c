@@ -1394,8 +1394,8 @@ static CL_Obj bi_coerce(CL_Obj *args, int n)
          * 'string) is "" (SBCL, CCL, ECL agree) -- unlike (string nil). */
         if (CL_NULL_P(obj)) return cl_make_string("", 0);
         if (CL_SYMBOL_P(obj)) {
-            const char *sname = cl_symbol_name(obj);
-            return cl_make_string(sname, (uint32_t)strlen(sname));
+            return cl_string_copy(cl_name_to_string(
+                ((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name));
         }
         if (CL_CHAR_P(obj)) {
 #ifdef CL_WIDE_STRINGS

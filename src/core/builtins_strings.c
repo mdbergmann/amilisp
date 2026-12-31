@@ -196,10 +196,10 @@ static CL_Obj bi_character(CL_Obj *args, int n)
         CL_Symbol *sym = CL_NULL_P(obj)
             ? (CL_Symbol *)CL_OBJ_TO_PTR(SYM_NIL)
             : (CL_Symbol *)CL_OBJ_TO_PTR(obj);
-        CL_String *s = (CL_String *)CL_OBJ_TO_PTR(sym->name);
-        if (s->length != 1)
+        CL_Obj name = cl_name_to_string(sym->name);
+        if (cl_string_length(name) != 1)
             cl_error(CL_ERR_TYPE, "CHARACTER: symbol name must have length 1");
-        return CL_MAKE_CHAR((unsigned char)s->data[0]);
+        return CL_MAKE_CHAR(cl_string_char_at(name, 0));
     }
 
     cl_error(CL_ERR_TYPE, "CHARACTER: not a character designator");
@@ -273,7 +273,7 @@ static CL_Obj bi_symbol_name(CL_Obj *args, int n)
     if (!CL_SYMBOL_P(args[0]))
         cl_signal_type_error(args[0], "SYMBOL", "SYMBOL-NAME");
     s = (CL_Symbol *)CL_OBJ_TO_PTR(args[0]);
-    return s->name;
+    return cl_name_to_string(s->name);
 }
 
 static CL_Obj bi_symbol_package(CL_Obj *args, int n)
@@ -297,46 +297,10 @@ static CL_Obj bi_make_symbol(CL_Obj *args, int n)
      * hash, so an uninterned symbol that is later IMPORTed / EXPORTed /
      * SHADOWING-IMPORTed into a package (CLHS 11.1.1.2.4 — a legal and
      * common thing to do with a MAKE-SYMBOL result) used to land in bucket
-     * 0 and be invisible to FIND-SYMBOL forever.  A wide string
-     * whose characters all fit a byte -- what MAKE-ARRAY and SUBSEQ of
-     * :element-type CHARACTER produce -- becomes a byte string first, as
-     * INTERN does: C code reads symbol names as bytes.  Only a name that
-     * would lose characters stays wide, without a byte-based hash. */
-    if (CL_STRING_P(name)) {
-        return cl_make_uninterned_symbol(name);
-    }
-    if (CL_ANY_STRING_P(name)) {
-        uint32_t i, len = cl_string_length(name);
-        CL_Obj narrow;
-        for (i = 0; i < len; i++)
-            if (cl_string_char_at(name, i) > 0xFF)
-                return cl_make_symbol(name);
-        narrow = cl_make_string(NULL, len);
-        for (i = 0; i < len; i++)       /* args[0]: may have moved */
-            cl_string_set_char_at(narrow, i, cl_string_char_at(args[0], i));
-        return cl_make_uninterned_symbol(narrow);
-    }
-    /* Adjustable / fill-pointer / displaced character vectors: copy the
-     * active portion (length = fill-pointer when present) into a fresh
-     * simple TYPE_STRING.  Per CLHS 11.1.3, MAKE-SYMBOL accepts any
-     * STRING — including non-simple vectors of CHARACTER. */
-    if (CL_STRING_VECTOR_P(name)) {
-        CL_Vector *v = (CL_Vector *)CL_OBJ_TO_PTR(name);
-        uint32_t active = cl_vector_active_length(v);
-        CL_Obj str;
-        uint32_t i;
-        CL_Obj *data;
-        CL_GC_PROTECT(name);
-        str = cl_make_string(NULL, active);
-        CL_GC_UNPROTECT(1);
-        v = (CL_Vector *)CL_OBJ_TO_PTR(name);
-        data = cl_vector_data(v);
-        for (i = 0; i < active; i++) {
-            CL_Obj ch = data[i];
-            cl_string_set_char_at(str, i, CL_CHAR_P(ch) ? CL_CHAR_VAL(ch) : 0);
-        }
-        return CL_STRING_P(str) ? cl_make_uninterned_symbol(str) : cl_make_symbol(str);
-    }
+     * 0 and be invisible to FIND-SYMBOL forever.  Any string will do (CLHS
+     * 11.1.3), with a fill pointer or wide: C code reads names as bytes. */
+    if (CL_ANY_STRING_P(name) || CL_STRING_VECTOR_P(name))
+        return cl_make_uninterned_symbol(cl_string_to_name(name));
     cl_signal_type_error(args[0], "STRING", "MAKE-SYMBOL");
     return CL_NIL;
 }
@@ -382,9 +346,9 @@ static CL_Obj string_designator_to_obj(CL_Obj obj, uint32_t *out_len)
         return sym->name;
     }
     if (CL_SYMBOL_P(obj)) {
-        CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(obj);
-        *out_len = cl_string_length(sym->name);
-        return sym->name;
+        CL_Obj name = cl_name_to_string(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
+        *out_len = cl_string_length(name);
+        return name;
     }
     if (CL_CHAR_P(obj)) {
         char buf[2];
@@ -564,8 +528,7 @@ static CL_Obj coerce_to_string_obj(CL_Obj obj, const char *func_name)
         return sym->name;
     }
     if (CL_SYMBOL_P(obj)) {
-        CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(obj);
-        return sym->name;
+        return cl_name_to_string(((CL_Symbol *)CL_OBJ_TO_PTR(obj))->name);
     }
     if (CL_CHAR_P(obj)) {
         char buf[2];
@@ -1434,8 +1397,7 @@ static CL_Obj bi_string_coerce(CL_Obj *args, int n)
     if (CL_ANY_STRING_P(args[0])) return args[0];
     if (CL_NULL_P(args[0])) return cl_make_string("NIL", 3);
     if (CL_SYMBOL_P(args[0])) {
-        CL_Symbol *sym = (CL_Symbol *)CL_OBJ_TO_PTR(args[0]);
-        return sym->name;
+        return cl_name_to_string(((CL_Symbol *)CL_OBJ_TO_PTR(args[0]))->name);
     }
     if (CL_CHAR_P(args[0])) {
         int code = CL_CHAR_VAL(args[0]);

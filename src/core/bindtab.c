@@ -1319,9 +1319,12 @@ static CL_Obj coerce_package(CL_Obj arg, const char *who)
     if (CL_ANY_STRING_P(arg) || CL_SYMBOL_P(arg)) {
         char buf[256];
         CL_Obj s = CL_SYMBOL_P(arg) ? ((CL_Symbol *)CL_OBJ_TO_PTR(arg))->name : arg;
-        uint32_t len = cl_string_length(s), i;
-        if (len >= sizeof(buf)) len = sizeof(buf) - 1;
-        for (i = 0; i < len; i++) buf[i] = (char)cl_string_char_at(s, i);
+        CL_String *name = (CL_String *)CL_OBJ_TO_PTR(s);
+        uint32_t len = CL_SYMBOL_P(arg) ? name->length
+                                        : cl_name_bytes(s, buf, sizeof(buf));
+        if (CL_SYMBOL_P(arg) && len <= sizeof(buf)) memcpy(buf, name->data, len);
+        if (len > sizeof(buf))
+            cl_error(CL_ERR_GENERAL, "%s: package name too long", who);
         pkg = cl_find_package(buf, len);
         if (CL_NULL_P(pkg))
             cl_error(CL_ERR_GENERAL, "%s: package \"%.*s\" not found", who, (int)len, buf);

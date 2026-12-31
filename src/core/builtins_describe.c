@@ -233,6 +233,8 @@ static void describe_symbol(CL_Obj obj, CL_Obj stream)
     write_line(stream, " is a SYMBOL");
 
     write_str(stream, "  Name: \"");
+    name = cl_name_to_string(name);
+    pkgname = cl_name_to_string(pkgname);
     if (cl_string_is_base(name)) {
         /* Arena-safe chunked write (see cl_stream_write_lisp_string). */
         cl_stream_write_lisp_string(stream, name, 0,
@@ -568,6 +570,9 @@ static void describe_package(CL_Obj obj, CL_Obj stream)
     CL_GC_PROTECT(name);
     CL_GC_PROTECT(nicknames);
     CL_GC_PROTECT(use_list);
+    CL_GC_PROTECT(obj);
+    name = cl_name_to_string(name);
+    nicknames = cl_names_to_strings(nicknames, 0);
 
     write_obj(stream, obj);
     write_line(stream, " is a PACKAGE");
@@ -590,7 +595,7 @@ static void describe_package(CL_Obj obj, CL_Obj stream)
 
     snprintf(buf, sizeof(buf), "  Symbol-count: %u", (unsigned)sym_count);
     write_line(stream, buf);
-    CL_GC_UNPROTECT(4);
+    CL_GC_UNPROTECT(5);
 }
 
 static void describe_hashtable(CL_Obj obj, CL_Obj stream)

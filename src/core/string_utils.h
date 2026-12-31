@@ -103,6 +103,55 @@ int cl_utf8_encode(int codepoint, char *buf);
  * Returns the number of bytes consumed (1–4), or 0 on invalid/truncated. */
 int cl_utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint);
 
+/* --- Symbol and package names ---
+ * A name is stored as a base string, one byte per character, and all of C
+ * reads it that way.  A name with a character above #xFF is stored as
+ * CL_NAME_MARK followed by UTF-8.  A name that begins with the character of
+ * that code (y with diaeresis) is stored so too: two names never share their
+ * bytes, and lookup, hashing, FASLs and images need not know about it.
+ * Strings from Lisp become names here, and names strings again. */
+#define CL_NAME_MARK 0xFF
+
+/* STR is a base string whose characters are the bytes of the name. */
+static inline int cl_name_plain_p(CL_Obj str)
+{
+    CL_String *s;
+    if (!CL_STRING_P(str)) return 0;
+    s = (CL_String *)CL_OBJ_TO_PTR(str);
+    return s->length == 0 || (unsigned char)s->data[0] != CL_NAME_MARK;
+}
+
+/* Store the name bytes for the string (any kind) or character STR in BUF and
+ * return their number.  Nothing past SIZE is written: a result above SIZE
+ * means that BUF is too small.  Does not allocate. */
+uint32_t cl_name_bytes(CL_Obj str, char *buf, uint32_t size);
+
+/* The name object for a string of any kind or a character: STR itself when it
+ * is plain, else a fresh base string.  Allocates (roots STR itself). */
+CL_Obj cl_string_to_name(CL_Obj str);
+
+/* The string a name stands for: NAME itself when it is plain, else a fresh
+ * string.  Allocates (roots NAME itself).  A build without wide strings
+ * cannot represent a name with a character above #xFF and returns NAME. */
+CL_Obj cl_name_to_string(CL_Obj name);
+
+/* cl_name_to_string over the list NAMES: a fresh list, or NAMES itself when
+ * all are plain.  With PAIRS, NAMES is an alist by name.  Allocates (roots
+ * NAMES itself).  Defined in builtins_package.c. */
+CL_Obj cl_names_to_strings(CL_Obj names, int pairs);
+
+/* The next character of the name bytes P..END; *WIDE is the state, 0 at the
+ * start.  Returns the bytes consumed. */
+uint32_t cl_name_next_char(const char *p, const char *end, int *wide, int *ch);
+
+/* Whether the CL_NAME_MARK byte at P, in the C text ending at END, starts an
+ * encoded name.  Text also carries the plain character of that code; an
+ * encoded name has a UTF-8 sequence of several bytes after its mark. */
+int cl_name_mark_at(const char *p, const char *end);
+
+/* A Lisp string from the C text of a message, which may contain names. */
+CL_Obj cl_message_to_string(const char *msg);
+
 #ifdef CL_WIDE_STRINGS
 /* Widen a base string to a wide string (allocates — may trigger GC).
  * Returns a new TYPE_WIDE_STRING. Caller must GC-protect inputs. */

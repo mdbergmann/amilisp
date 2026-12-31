@@ -2568,6 +2568,18 @@ void cl_fasl_read_bytes(CL_FaslReader *r, void *out, uint32_t len)
     r->pos += len;
 }
 
+/* The LEN bytes of a name, in place: the FASL buffer is off the heap, and
+ * whoever takes a name copies it.  Not terminated; NULL on truncation. */
+static const char *fasl_read_name(CL_FaslReader *r, uint32_t len)
+{
+    const char *name;
+    if (r->error) return NULL;
+    if (len > r->size - r->pos) { r->error = FASL_ERR_TRUNCATED; return NULL; }
+    name = (const char *)r->data + r->pos;
+    r->pos += len;
+    return name;
+}
+
 /* Sanity-check an element count read from the byte stream.  Each element
  * occupies at least min_bytes of the remaining input, so any larger count
  * means a corrupted/truncated file — and must be rejected HERE: raw u32
@@ -2634,61 +2646,43 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
 
     case FASL_TAG_SYMBOL: {
         uint16_t pkg_len = cl_fasl_read_u16(r);
-        char pkg_buf[256], sym_buf[256];
+        const char *pkg_name = NULL, *sym_name;
         uint16_t sym_len;
         CL_Obj pkg_obj;
 
         if (r->error) return CL_NIL;
-
-        if (pkg_len == 0) {
-            /* Uninterned symbol */
-            sym_len = cl_fasl_read_u16(r);
-            if (r->error || sym_len >= sizeof(sym_buf)) return CL_NIL;
-            cl_fasl_read_bytes(r, sym_buf, sym_len);
-            sym_buf[sym_len] = '\0';
-            return cl_make_symbol(cl_make_string(sym_buf, sym_len));
-        }
-
-        if (pkg_len == 0xFFFF) {
-            /* Keyword.  Use cl_intern_keyword (not cl_intern_in) so the
-             * symbol's value is set to itself and the constant flag is set
-             * — otherwise (boundp :foo) returns NIL after loading the
-             * FASL, even though plain reader interns set both fields.
-             * Caught by ANSI BOUNDP.3 / SYMBOL-NAME.3 once those tests
-             * loaded their fixtures from a FASL. */
-            sym_len = cl_fasl_read_u16(r);
-            if (r->error || sym_len >= sizeof(sym_buf)) return CL_NIL;
-            cl_fasl_read_bytes(r, sym_buf, sym_len);
-            sym_buf[sym_len] = '\0';
-            return cl_intern_keyword(sym_buf, sym_len);
-        }
-
-        /* Named package */
-        if (pkg_len >= sizeof(pkg_buf)) return CL_NIL;
-        cl_fasl_read_bytes(r, pkg_buf, pkg_len);
-        pkg_buf[pkg_len] = '\0';
-
+        if (pkg_len != 0 && pkg_len != 0xFFFF)
+            pkg_name = fasl_read_name(r, pkg_len);
         sym_len = cl_fasl_read_u16(r);
-        if (r->error || sym_len >= sizeof(sym_buf)) return CL_NIL;
-        cl_fasl_read_bytes(r, sym_buf, sym_len);
-        sym_buf[sym_len] = '\0';
+        sym_name = fasl_read_name(r, sym_len);
+        if (r->error) return CL_NIL;
 
-        pkg_obj = cl_find_package(pkg_buf, pkg_len);
+        if (pkg_len == 0)   /* Uninterned symbol */
+            return cl_make_symbol(cl_make_string(sym_name, sym_len));
+
+        /* Keyword.  Use cl_intern_keyword (not cl_intern_in) so the
+         * symbol's value is set to itself and the constant flag is set
+         * — otherwise (boundp :foo) returns NIL after loading the
+         * FASL, even though plain reader interns set both fields.
+         * Caught by ANSI BOUNDP.3 / SYMBOL-NAME.3 once those tests
+         * loaded their fixtures from a FASL. */
+        if (pkg_len == 0xFFFF)
+            return cl_intern_keyword(sym_name, sym_len);
+
+        pkg_obj = cl_find_package(pkg_name, pkg_len);
         if (CL_NULL_P(pkg_obj)) {
             /* Package not found — intern in CL-USER as fallback */
             pkg_obj = cl_find_package("COMMON-LISP-USER", 16);
         }
-        return cl_intern_in(sym_buf, sym_len, pkg_obj);
+        return cl_intern_in(sym_name, sym_len, pkg_obj);
     }
 
     case FASL_TAG_GENSYM_DEF: {
         uint16_t id = cl_fasl_read_u16(r);
         uint16_t sym_len = cl_fasl_read_u16(r);
-        char sym_buf[256];
+        const char *sym_name = fasl_read_name(r, sym_len);
         CL_Obj sym_obj;
-        if (r->error || sym_len >= sizeof(sym_buf)) return CL_NIL;
-        cl_fasl_read_bytes(r, sym_buf, sym_len);
-        sym_buf[sym_len] = '\0';
+        if (r->error) return CL_NIL;
         /* The writer allocates gensym ids contiguously (0, 1, 2, ...) — a
          * non-contiguous id means a corrupted/truncated FASL; reject it
          * instead of widening gensym_count over unwritten entries. */
@@ -2696,7 +2690,7 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
             r->error = FASL_ERR_BAD_TAG;
             return CL_NIL;
         }
-        sym_obj = cl_make_symbol(cl_make_string(sym_buf, sym_len));
+        sym_obj = cl_make_symbol(cl_make_string(sym_name, sym_len));
         r->gensym_objs[id] = sym_obj;
         if (id >= r->gensym_count)
             r->gensym_count = id + 1;
@@ -3176,11 +3170,8 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
 
     case FASL_TAG_PACKAGE: {
         uint16_t name_len = cl_fasl_read_u16(r);
-        char pkg_buf[256];
-        if (r->error || name_len >= sizeof(pkg_buf)) return CL_NIL;
-        cl_fasl_read_bytes(r, pkg_buf, name_len);
-        pkg_buf[name_len] = '\0';
-        return cl_find_package(pkg_buf, name_len);
+        const char *name = fasl_read_name(r, name_len);
+        return r->error ? CL_NIL : cl_find_package(name, name_len);
     }
 
     case FASL_TAG_LOCK: {

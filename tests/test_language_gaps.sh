@@ -4,6 +4,7 @@
 #   - a FASL unit with more than 65535 shared objects and a cycle among them
 #   - a structure whose MAKE-LOAD-FORM is just MAKE-LOAD-FORM-SAVING-SLOTS
 #   - LOAD-TIME-VALUE in a form that COMPILE-FILE evaluates as well
+#   - symbol and package names beyond Latin-1 in a FASL and in an image
 #   - ASDF's :AROUND-COMPILE hook, which AmiLisp's compile step has to call
 #
 # Run: sh tests/test_language_gaps.sh [path-to-amilisp]
@@ -129,6 +130,46 @@ EOF2
 run "$TMP/ltv-comp.lisp" > "$TMP/ltv.log"
 check "LOAD-TIME-VALUE in forms evaluated while compiling" "^LTV-OK" \
       "$(cat "$TMP/ltv.log"; run "$TMP/ltv-load.lisp")"
+
+# Wide names in a FASL (UTF-8 source; 255 characters make 1021 bytes, which
+# a reader with a buffer of 256 dropped) and in a heap image.
+lam=$(printf '\316\273')
+long=$(printf '%0255d' 0 | sed "s/0/$lam/g")
+cat > "$TMP/names.lisp" <<EOF2
+(defpackage "P$lam" (:use :cl) (:export "$lam"))
+(in-package "P$lam")
+(defun $lam (&key $lam) (list $lam '|$long| '#:$lam :$lam))
+EOF2
+cat > "$TMP/names-comp.lisp" <<EOF2
+(compile-file "$NTMP/names.lisp" :output-file "$NTMP/names.fasl")
+EOF2
+cat > "$TMP/names-check.lisp" <<'EOF2'
+(when (> char-code-limit #x10000)
+  (let* ((lam (string (code-char #x3bb)))
+         (p (find-package (concatenate 'string "P" lam)))
+         (long (make-string 255 :initial-element (char lam 0))))
+    (destructuring-bind (a b c d) (funcall (find-symbol lam p) (intern lam :keyword) 4)
+      (when (and (eql a 4) (eq b (find-symbol long p)) (string= long (symbol-name b))
+                 (null (symbol-package c)) (string= c lam)
+                 (eq d (intern lam :keyword)))
+        (format t "~&NAMES-OK~%")))))
+EOF2
+cat > "$TMP/names-load.lisp" <<EOF2
+(load "$NTMP/names.fasl")
+(load "$NTMP/names-check.lisp")
+EOF2
+cat > "$TMP/names-save.lisp" <<EOF2
+(load "$NTMP/names.fasl")
+(ext:save-image "$NTMP/names.img")
+EOF2
+run "$TMP/names-comp.lisp" > "$TMP/names.log"
+check "wide names in a FASL" "^NAMES-OK" \
+      "$(cat "$TMP/names.log"; run "$TMP/names-load.lisp")"
+run "$TMP/names-save.lisp" > "$TMP/names.log"
+check "wide names in a heap image" "^NAMES-OK" \
+      "$(cat "$TMP/names.log"; AMILISP_NO_USERINIT=1 "$AMILISP" --no-userinit \
+          --image "$NTMP/names.img" --non-interactive \
+          --load "$NTMP/names-check.lisp" </dev/null 2>&1)"
 
 cat > "$TMP/sys/gaphook.asd" <<'EOF2'
 (defpackage :gap-hook (:use :cl) (:export #:around))

@@ -1240,7 +1240,7 @@ static CL_NORETURN void signal_type_error_core(CL_Obj datum, CL_Obj expected_typ
                  type_name_for_msg ? type_name_for_msg : "(see expected-type)",
                  got);
     }
-    report = cl_make_string(msgbuf, (uint32_t)strlen(msgbuf));
+    report = cl_message_to_string(msgbuf);
     CL_GC_PROTECT(report);
 
     /* slots = ((:datum . datum)
@@ -1320,7 +1320,7 @@ void cl_signal_arith_error(CL_Obj type_sym, CL_Obj operation, CL_Obj operands,
     CL_GC_PROTECT(operands);
 
     snprintf(msgbuf, sizeof(msgbuf), "%s: arithmetic error", fn_name);
-    report = cl_make_string(msgbuf, (uint32_t)strlen(msgbuf));
+    report = cl_message_to_string(msgbuf);
     CL_GC_PROTECT(report);
 
     {
@@ -1378,7 +1378,7 @@ static void signal_cell_error(CL_Obj type_sym, CL_Obj name,
     CL_GC_PROTECT(name);
 
     snprintf(msgbuf, sizeof(msgbuf), "%s: %s", report_prefix, sym_name);
-    report = cl_make_string(msgbuf, (uint32_t)strlen(msgbuf));
+    report = cl_message_to_string(msgbuf);
     CL_GC_PROTECT(report);
 
     {
@@ -1435,7 +1435,7 @@ CL_Obj cl_create_condition_from_error(int code, const char *msg)
         /* type_sym (a boot symbol picked above) is passed to
          * cl_make_condition after these allocs — root it too. */
         CL_GC_PROTECT(type_sym);
-        report = cl_make_string(msg, (uint32_t)strlen(msg));
+        report = cl_message_to_string(msg);
         CL_GC_PROTECT(report);
         {
             CL_Obj pair = cl_cons(KW_FORMAT_CONTROL, report);
