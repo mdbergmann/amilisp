@@ -1587,6 +1587,23 @@ static CL_Obj bi_release_lock(CL_Obj *args, int n)
     return CL_NIL;
 }
 
+/* An interrupt (or a destroy) pending at a call of CALLEE.  At a call of
+ * MP:RELEASE-LOCK it stays pending until the next safepoint: that call is
+ * the cleanup of every WITH-LOCK-HELD, and an interrupt function that
+ * signals would leave the cleanup with the lock held for good. */
+void cl_thread_interrupt_at_call(CL_Thread *t, CL_Obj callee)
+{
+    if (CL_SYMBOL_P(callee))
+        callee = ((CL_Symbol *)CL_OBJ_TO_PTR(callee))->function;
+    if (CL_FUNCTION_P(callee) &&
+        ((CL_Function *)CL_OBJ_TO_PTR(callee))->func == bi_release_lock) {
+        /* As the publisher did: a native call site that hits does not poll. */
+        cl_call_gen_bump("interrupt");
+        return;
+    }
+    cl_thread_handle_interrupt(t);
+}
+
 /* ================================================================
  * Condition variable builtins
  *

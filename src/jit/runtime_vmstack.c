@@ -167,12 +167,13 @@ static CL_Obj vmstack_dispatch(CL_Thread *thr, CL_Obj func, CL_Obj *args,
     return cl_vm_apply(func, args, (int)nargs);
 }
 
-/* Poll first, as the interpreter's OP_CALL does (VM_SAFEPOINT): the
- * collection it may run moves objects, so nothing is read before it. */
-static void vmstack_call_poll(CL_Thread *thr)
+/* Poll first, as the interpreter's OP_CALL does (VM_CALL_SAFEPOINT):
+ * the collection it may run moves objects, so nothing is read before it --
+ * CALLEE is the rooted slot, not its value. */
+static void vmstack_call_poll(CL_Thread *thr, const CL_Obj *callee)
 {
     if (thr->gc_requested) cl_gc_safepoint();
-    if (thr->interrupt_pending) cl_thread_handle_interrupt(thr);
+    if (thr->interrupt_pending) cl_thread_interrupt_at_call(thr, *callee);
 }
 
 /* OP_CALL: TOP is the operand-stack top, the function value at
@@ -183,7 +184,7 @@ CL_Obj cl_jit_vmstack_call(CL_Thread *thr, CL_Obj *top, uint32_t nargs,
                            uint64_t *site)
 {
     uint32_t g;
-    vmstack_call_poll(thr);
+    vmstack_call_poll(thr, top - nargs - 1);
     g = cl_call_gen;
     if (site != NULL) thr->jit_ds[CL_JIT_DS_MISSES]++;
     return vmstack_dispatch(thr, top[-(int32_t)nargs - 1], top - nargs, nargs,
@@ -198,7 +199,7 @@ CL_Obj cl_jit_vmstack_call_global(CL_Thread *thr, CL_Obj *top,
 {
     CL_Obj func;
     uint32_t g;
-    vmstack_call_poll(thr);
+    vmstack_call_poll(thr, symref);
     g = cl_call_gen;
     if (site != NULL) thr->jit_ds[CL_JIT_DS_MISSES]++;
     func = cl_jit_runtime_fload(*symref);   /* UNDEFINED-FUNCTION as the VM */
@@ -257,7 +258,7 @@ CL_Obj cl_jit_vmstack_tail(CL_Thread *thr, CL_Obj *top, uint32_t nargs,
     CL_Obj func;
     CL_Obj *args = top - nargs;
     uint32_t i;
-    vmstack_call_poll(thr);
+    vmstack_call_poll(thr, symref ? symref : top - nargs - 1);
     func = symref ? cl_jit_runtime_fload(*symref) : top[-(int32_t)nargs - 1];
     if (cl_jit_vmstack_native_callee(func, nargs) == NULL)
         return vmstack_dispatch(thr, func, args, nargs, NULL, 0);

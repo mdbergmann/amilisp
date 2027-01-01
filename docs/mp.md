@@ -40,6 +40,11 @@ with safepoints across all live threads.
 | `(dump-thread-waits)` | function | Debug: print what each thread is waiting on |
 | `*thread-death-hooks*` | variable | Functions called when an unhandled error ends a thread (below) |
 
+An interrupt (or a destroy) runs at the target's next function call, except at
+a call of `release-lock`: there it waits until the lock is released, so a
+function that signals an error cannot leave a `with-lock-held` with the lock
+still held.
+
 ### Hearing of a thread that died
 
 A thread that an unhandled error ends is otherwise just gone: `thread-alive-p`

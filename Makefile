@@ -307,6 +307,7 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
                 test_mt_gc_compact_hang test_mt_stream_mutex_leak test_mt_dispatch_addmethod_race \
                 test_mt_dispatch_cache_race test_mt_thread_exit_gc test_mt_thread_identity \
                 test_mt_intern_stw test_mt_stream_close_race test_mt_interrupt_parked \
+                test_mt_interrupt_release_lock \
                 test_mt_thread_exit_drain test_mt_stop_workers test_mt_thread_death_hook \
                 test_lock_diag test_break_diag test_call_diag test_call_gen test_jit_a64 test_jit_a64_walk test_heap_verify test_heap_census test_cpu_selftest test_debugger_backtrace test_backtrace_lines test_backtrace_after_handled_error \
                 test_debugger_eof test_inspect_eof \
@@ -440,6 +441,8 @@ endif
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_tier4_phase3.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_int_edges (AMILISP_GC_STRESS=1, forced compaction: bignum operands and results move) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_int_edges.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
+	@echo "--- test_mt_interrupt_release_lock (AMILISP_GC_STRESS=1, forced compaction while interrupts unwind) ---"
+	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_mt_interrupt_release_lock.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_obj64 (AMILISP_GC_STRESS=1, forced compaction: wide integers in cells, tables, FASLs and images) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_obj64.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_scan_opcodes (AMILISP_GC_STRESS=1, forced compaction) ---"

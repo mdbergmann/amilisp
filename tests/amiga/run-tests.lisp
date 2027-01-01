@@ -10932,6 +10932,26 @@ y" 1))
       (mp:release-lock lk)
       (mp:join-thread thr))))
 
+; An interrupt pending when the cleanup calls RELEASE-LOCK is delivered after
+; it; the lock used to stay held for good.  The body ends by joining the
+; thread that publishes the interrupt, so the release is the next call.
+(defun irl-hold (lk act)
+  (let ((me (mp:current-thread)))
+    (mp:with-lock-held (lk)
+      (mp:join-thread (mp:make-thread (lambda () (funcall act me)))))))
+(defun irl-probe (act)
+  (let* ((lk (mp:make-lock))
+         (th (mp:make-thread
+              (lambda ()
+                (handler-case (progn (irl-hold lk act) (sleep 0.02) :missed)
+                  (error (c) (princ-to-string c)))))))
+    (let ((r (handler-case (mp:join-thread th) (error () :died))))
+      (list r (and (mp:with-lock-held (lk :timeout 1) t) t)))))
+(check "interrupt at the cleanup's release-lock" '("int" t)
+  (irl-probe (lambda (th) (mp:interrupt-thread th (lambda () (error "int"))))))
+(check "destroy at the cleanup's release-lock" t
+  (second (irl-probe #'mp:destroy-thread)))
+
 ; --- destroy-thread ---
 (check "destroy-thread basic" :destroyed
   (let ((thr (mp:make-thread

@@ -103,11 +103,12 @@ void cl_vm_poll_break(void)
 
 /* CL_SAFEPOINT on the thread the dispatch loop already holds.  The generic
  * macro (thread.h) re-derives the thread through cl_get_current_thread —
- * a TLS lookup on every OP_CALL once a second thread exists. */
-#define VM_SAFEPOINT() \
+ * a TLS lookup on every OP_CALL once a second thread exists.  CALLEE is
+ * read only when an interrupt is pending, after the collection. */
+#define VM_CALL_SAFEPOINT(callee) \
     do { \
         if (thr->gc_requested) cl_gc_safepoint(); \
-        if (thr->interrupt_pending) cl_thread_handle_interrupt(thr); \
+        if (thr->interrupt_pending) cl_thread_interrupt_at_call(thr, (callee)); \
     } while (0)
 
 /* Debug: UWP stack watchpoint.  Activate with -DCL_DEBUG_UWP */
@@ -3143,7 +3144,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             CL_Obj func_obj;
             unsigned ftype;
 
-            VM_SAFEPOINT();
+            VM_CALL_SAFEPOINT(cl_vm.stack[cl_vm.sp - nargs - 1]);
             VM_POLL_BREAK();
 
             /* Stack: [func] [arg0] [arg1] ... [argN-1]
@@ -3186,7 +3187,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             nargs = code[ip++];
             is_tail = (op == OP_TAILCALL_GLOBAL);
             fslot = 0;
-            VM_SAFEPOINT();
+            VM_CALL_SAFEPOINT(constants[sym_idx]);
             VM_POLL_BREAK();
             VM_REQUIRE_CONSTANTS_IDX("OP_CALL_GLOBAL", sym_idx);
             sym = constants[sym_idx];

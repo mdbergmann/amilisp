@@ -798,6 +798,9 @@ void cl_thread_unregister(CL_Thread *t);
 
 void cl_gc_safepoint(void);           /* slow path: stop until GC completes */
 void cl_thread_handle_interrupt(CL_Thread *t);  /* slow path: handle pending interrupt */
+/* The same at a call of CALLEE (a function or the symbol naming it): not
+ * delivered when that is MP:RELEASE-LOCK (builtins_thread.c). */
+void cl_thread_interrupt_at_call(CL_Thread *t, CL_Obj callee);
 
 /* Hang-triage dump (builtins_thread.c): per-thread wait states to stderr.
  * The C entry point behind MP:DUMP-THREAD-WAITS; also called by the

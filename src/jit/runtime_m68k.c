@@ -334,7 +334,7 @@ CL_Obj cl_jit_runtime_call_site(CL_Obj *operand_top, uint32_t nargs,
     /* A hit never polls: a requester sets the flag, then bumps
      * cl_call_gen, so this thread's next call misses and lands here. */
     if (thr->gc_requested) cl_gc_safepoint();
-    if (thr->interrupt_pending) cl_thread_handle_interrupt(thr);
+    if (thr->interrupt_pending) cl_thread_interrupt_at_call(thr, operand_top[nargs]);
     jit_ds[CL_JIT_DS_MISSES]++;
     g = cl_call_gen;
     return jit_dispatch(thr, operand_top[nargs], operand_top, nargs, site, g);
@@ -350,7 +350,7 @@ CL_Obj cl_jit_runtime_call_global_site(CL_Obj *operand_top, uint32_t nargs,
     CL_Obj func;
     if (nargs > 255) nargs = 255;   /* defensive -- the operand is a u8 */
     if (thr->gc_requested) cl_gc_safepoint();
-    if (thr->interrupt_pending) cl_thread_handle_interrupt(thr);
+    if (thr->interrupt_pending) cl_thread_interrupt_at_call(thr, sym);
     jit_ds[CL_JIT_DS_MISSES]++;
     g = cl_call_gen;
     func = cl_jit_runtime_fload(sym);   /* UNDEFINED-FUNCTION as before */
