@@ -327,7 +327,8 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
 SHELL_TESTS_NOARG = test_cross_wide_knob test_test_extra test_aminet_upload \
                     test_ascii_messages test_icons test_gc_arg_order \
                     test_release_clamacs_modules test_symfn_funnel \
-                    test_gc_mark_macros test_version_snapshot test_cold_verdict
+                    test_gc_mark_macros test_version_snapshot test_cold_verdict \
+                    test_fsuae_stale_dates
 
 test-fast: $(TEST_BINS) host
 	@echo "=== Running tests (fast tier: skips sento/host-cold-test) ==="

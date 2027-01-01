@@ -34,6 +34,12 @@ HARD_TIMEOUT="${HARD_TIMEOUT:-1800}"    # 30 min absolute ceiling
 WEDGE_LOG=build/amiga/wedge.log
 mkdir -p build/amiga
 rm -f "$LOG" "$WEDGE_LOG" "$WEDGE_LOG.uaem"
+# FS-UAE stores the Amiga date of a file the emulated machine wrote in
+# FILE.uaem and goes on showing that date after the host has rewritten FILE.
+# A lib/boot.fasl from `make fasl` then looks older than boot.lisp, and amilisp
+# replaces it with one compiled on the Amiga -- in the working tree, and the
+# suite no longer tests the committed file.
+find lib -name '*.uaem' -exec rm -f {} + 2>/dev/null
 # A leftover boot-override (from an aborted run-amiga.sh session) would
 # make call-on-ustartup run the game instead of the test suite — clear it.
 # KEEP_BOOT_OVERRIDE=1 keeps a deliberately placed one (an unattended
