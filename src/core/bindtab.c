@@ -911,6 +911,32 @@ int cl_bindtab_probe_nolock(CL_Obj package, const char *name, uint32_t len,
     return 0;
 }
 
+int cl_bindtab_name_nolock(CL_Obj package, uint32_t i,
+                           const char **name, uint32_t *len)
+{
+    CL_Obj blob = pkg_blob(package);
+    BtView v;
+    BtEntry e;
+
+    if (CL_NULL_P(blob)) return 0;
+    view_blob(blob, &v);
+    if (i >= v.n) return 0;
+    decode_entry(&v, i, &e);
+    *name = (const char *)entry_name(&v, &e);
+    *len = e.name_len;
+    return 1;
+}
+
+uint32_t cl_bindtab_count_nolock(CL_Obj package)
+{
+    CL_Obj blob = pkg_blob(package);
+    BtView v;
+
+    if (CL_NULL_P(blob)) return 0;
+    view_blob(blob, &v);
+    return v.n;
+}
+
 /* ================================================================
  * Materialiser
  * ================================================================ */

@@ -63,6 +63,68 @@
     (unintern p :gap-s2)
     (gap "UNINTERN takes it off the list" '("NEW" "NIL" "X") (names :gap-s2))))
 
+;;; --- Name conflicts in USE-PACKAGE (CLHS 11.1.1.2.5) ---
+
+(defpackage :gap-u1 (:use) (:export #:x #:y #:nil))
+(defpackage :gap-u2 (:use) (:export #:x #:z))
+(defpackage :gap-u3 (:use :gap-u1) (:import-from :gap-u1 #:x) (:export #:x))
+(defmacro gap-conflict (form)
+  "The package of the PACKAGE-ERROR that FORM signals, or :NONE."
+  `(handler-case (progn ,form :none)
+     (package-error (e) (package-name (package-error-package e)))))
+(defun gap-home (name package)
+  (let ((s (find-symbol name package)))
+    (and s (package-name (symbol-package s)))))
+
+(gap "two inherited symbols" '("GAP-U4" ("GAP-U1"))
+     (progn (make-package :gap-u4 :use '(:gap-u1))
+            (list (gap-conflict (use-package :gap-u2 :gap-u4))
+                  (mapcar #'package-name (package-use-list :gap-u4)))))
+(gap "a present symbol" "GAP-U5"
+     (progn (make-package :gap-u5 :use nil)
+            (intern "Z" :gap-u5)
+            (gap-conflict (use-package '(:gap-u1 :gap-u2) :gap-u5))))
+(gap "the same symbol by two ways" '(:none "GAP-U1")
+     (progn (make-package :gap-u6 :use nil)
+            (list (gap-conflict (use-package '(:gap-u1 :gap-u3 :gap-u1) :gap-u6))
+                  (gap-home "X" :gap-u6))))
+(gap "NIL is a name like any other" "GAP-U7"
+     (progn (make-package :gap-u7 :use '(:cl))
+            (gap-conflict (use-package :gap-u1 :gap-u7))))
+(gap "MAKE-PACKAGE leaves no package behind" '("GAP-U8" nil)
+     (list (gap-conflict (make-package :gap-u8 :use '(:gap-u1 :gap-u2)))
+           (find-package :gap-u8)))
+(gap "the shadowing options of DEFPACKAGE come before :USE"
+     '(:none "GAP-U2" "GAP-U9" "GAP-U1")
+     (list (gap-conflict
+            (eval '(defpackage :gap-u9 (:use :gap-u1 :gap-u2 :cl)
+                    (:shadowing-import-from :gap-u2 #:x) (:shadow #:nil))))
+           (gap-home "X" :gap-u9) (gap-home "NIL" :gap-u9) (gap-home "Y" :gap-u9)))
+(gap "DEFPACKAGE without them" "GAP-U10"
+     (gap-conflict (eval '(defpackage :gap-u10 (:use :gap-u1 :gap-u2)))))
+(gap "the message names both symbols" t
+     (handler-case (make-package :gap-u11 :use '(:gap-u1 :gap-u2))
+       (package-error (e)
+         (and (search "GAP-U2:X and GAP-U1:X" (princ-to-string e)) t))))
+(gap "restarts: keep, take" '(("GAP-U1" ("X") 2) ("GAP-U2" ("X") 2))
+     (mapcar (lambda (restart)
+               (let ((p (handler-bind
+                            ((package-error
+                              (lambda (e) (invoke-restart (find-restart restart e)))))
+                          (make-package (symbol-name (gensym "GAP-U"))
+                                        :use '(:gap-u1 :gap-u2)))))
+                 (list (gap-home "X" p)
+                       (mapcar #'symbol-name (package-shadowing-symbols p))
+                       (length (package-use-list p)))))
+             '(continue amilisp::take-new)))
+;; A present symbol hides the conflict only while it is a shadowing symbol.
+(gap "present but not shadowing" '("GAP-U12" :none)
+     (progn (make-package :gap-u12 :use '(:gap-u1))
+            (import (find-symbol "X" :gap-u1) :gap-u12)
+            (list (gap-conflict (use-package :gap-u2 :gap-u12))
+                  (progn (shadowing-import (find-symbol "X" :gap-u1) :gap-u12)
+                         (gap-conflict (use-package :gap-u2 :gap-u12))))))
+
 ;;; --- NIL as an ordinary symbol of a package ---
 
 (defpackage :gap-n1 (:use) (:import-from :cl #:nil #:t) (:export #:nil))

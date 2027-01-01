@@ -135,7 +135,13 @@ void cl_import_symbol(CL_Obj sym, CL_Obj package);
  * there is none) that is on its shadowing-symbols list */
 void cl_shadow_symbol(const char *name, uint32_t len, CL_Obj package);
 
-/* Use/unuse package */
+/* True when USE-PACKAGE of USED into PACKAGE is a name conflict (CLHS
+ * 11.1.1.2.5): USED exports a symbol, and another one of that name is
+ * accessible in PACKAGE without being on its shadowing-symbols list.  Takes
+ * the package lock, allocates nothing and builds no binding-table symbol. */
+int cl_package_use_conflict_p(CL_Obj used, CL_Obj package);
+
+/* Use/unuse package.  cl_use_package does not look for conflicts. */
 void cl_use_package(CL_Obj pkg_to_use, CL_Obj using_pkg);
 void cl_unuse_package(CL_Obj pkg_to_unuse, CL_Obj using_pkg);
 

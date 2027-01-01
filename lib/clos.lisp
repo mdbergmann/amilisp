@@ -4974,5 +4974,45 @@ protocol hook a user metaclass would override to substitute a subclass."
                      (eq (second (car (last init))) object))
           (cons creation init))))))
 
+;;; --- Name conflicts in USE-PACKAGE ---
+
+(define-condition amilisp::package-name-conflict (simple-condition package-error) ()
+  (:documentation "USE-PACKAGE would make two symbols of one name accessible."))
+
+(defun amilisp::%resolve-use-conflicts (used package)
+  "Called by USE-PACKAGE and MAKE-PACKAGE when symbols that USED exports
+   conflict with others accessible in PACKAGE (CLHS 11.1.1.2.5).  Signal a
+   correctable PACKAGE-ERROR; either restart makes one symbol of each name a
+   shadowing symbol of PACKAGE, and USED can be used then."
+  (let ((conflicts '()))                ; (new . old)
+    (do-external-symbols (n used)
+      (multiple-value-bind (o status) (find-symbol (symbol-name n) package)
+        (when (and status
+                   (not (eq o n))
+                   (not (member o (package-shadowing-symbols package))))
+          (push (cons n o) conflicts))))
+    (when conflicts
+      (setq conflicts
+            (sort conflicts #'string< :key (lambda (c) (symbol-name (car c)))))
+      (let* ((used-name (package-name used))
+             (name (package-name package))
+             (count (length conflicts))
+             (shown (let ((*package* (find-package "KEYWORD"))) ; qualify all
+                      (mapcar (lambda (c) (format nil "~S and ~S" (car c) (cdr c)))
+                              (subseq conflicts 0 (min 10 count))))))
+        (restart-case
+            (error 'amilisp::package-name-conflict
+                   :package package
+                   :format-control
+                   "Package ~A cannot use ~A, different symbols have the same name: ~{~A~^, ~}~@[, and ~D more~]. Choose one with :SHADOWING-IMPORT-FROM or :SHADOW in the DEFPACKAGE of ~A."
+                   :format-arguments
+                   (list name used-name shown (and (> count 10) (- count 10)) name))
+          (continue ()
+            :report (lambda (s) (format s "Keep the symbols ~A has now." name))
+            (shadowing-import (mapcar #'cdr conflicts) package))
+          (amilisp::take-new ()
+            :report (lambda (s) (format s "Take the symbols of ~A." used-name))
+            (shadowing-import (mapcar #'car conflicts) package)))))))
+
 ;;; --- Provide module ---
 (provide "clos")

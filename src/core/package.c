@@ -501,6 +501,130 @@ CL_Obj cl_package_use_conflicts(CL_Obj used, CL_Obj package, CL_Obj others)
     return result;
 }
 
+/* True when the external symbol NEW of a package about to be used (CL_UNBOUND:
+ * a binding-table name that is not built yet) conflicts in PACKAGE under NAME:
+ * a different symbol is accessible there, and not because PACKAGE shadows the
+ * name. */
+static int use_conflict_at_nolock(const char *name, uint32_t len, CL_Obj new_sym,
+                                  CL_Obj package)
+{
+    CL_Obj old, lazy_pkg, sl;
+    int status, name_idx, def_idx, want_setter;
+
+    old = lookup_nolock(name, len, package, &status, &lazy_pkg,
+                        &name_idx, &def_idx, &want_setter);
+    if (status == 0) return 0;
+    if (old == CL_UNBOUND) return 1;    /* a table name of another package */
+    if (old == new_sym) return 0;
+    if (status != 3) {
+        sl = ((CL_Package *)CL_OBJ_TO_PTR(package))->shadowing_symbols;
+        for (; !CL_NULL_P(sl); sl = cl_cdr(sl))
+            if (cl_car(sl) == old) return 0;
+    }
+    return 1;
+}
+
+/* The same for a NAME that PACKAGE has: does USED export it at all? */
+static int use_conflict_from_user_nolock(const char *name, uint32_t len,
+                                         CL_Obj used, CL_Obj package)
+{
+    CL_Obj new_sym = find_external_nolock(name, len, used);
+    int name_idx, def_idx, want_setter;
+
+    if (new_sym == CL_UNBOUND &&
+        !cl_bindtab_probe_nolock(used, name, len, 0,
+                                 &name_idx, &def_idx, &want_setter))
+        return 0;
+    return use_conflict_at_nolock(name, len, new_sym, package);
+}
+
+/* Look for a conflict under the names in the symbol LIST.  They are names of
+ * USED when FROM_USED, else names PACKAGE has. */
+static int use_conflict_in_list_nolock(CL_Obj list, int from_used,
+                                       CL_Obj used, CL_Obj package)
+{
+    for (; !CL_NULL_P(list); list = cl_cdr(list)) {
+        CL_Obj sym = cl_car(list);
+        CL_Symbol *s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
+        CL_String *name = (CL_String *)CL_OBJ_TO_PTR(s->name);
+        if (from_used
+            ? use_conflict_at_nolock(name->data, name->length, sym, package)
+            : use_conflict_from_user_nolock(name->data, name->length, used, package))
+            return 1;
+    }
+    return 0;
+}
+
+/* Look for a conflict under the external names of SOURCE, which is USED or a
+ * package that PACKAGE uses. */
+static int use_conflict_in_externals_nolock(CL_Obj source, CL_Obj used,
+                                            CL_Obj package)
+{
+    CL_Package *p = (CL_Package *)CL_OBJ_TO_PTR(source);
+    const char *name;
+    uint32_t i, len;
+
+    if (use_conflict_in_list_nolock(p->exported_symbols, source == used,
+                                    used, package))
+        return 1;
+    if (!CL_NULL_P(p->reexports)) {
+        CL_Vector *v = (CL_Vector *)CL_OBJ_TO_PTR(p->reexports);
+        for (i = 0; i < v->length; i++)
+            if (use_conflict_in_list_nolock(v->data[i], source == used,
+                                            used, package))
+                return 1;
+    }
+    for (i = 0; cl_bindtab_name_nolock(source, i, &name, &len); i++)
+        if (use_conflict_from_user_nolock(name, len, used, package))
+            return 1;
+    return 0;
+}
+
+/* An upper bound for the number of external symbols of PACKAGE. */
+static uint32_t externals_bound_nolock(CL_Obj package)
+{
+    return ((CL_Package *)CL_OBJ_TO_PTR(package))->sym_count +
+           cl_bindtab_count_nolock(package);
+}
+
+/* See package.h.  A conflict shows under a name of USED as well as under a
+ * name of PACKAGE, so walk whichever side is the shorter one: nearly every
+ * package uses COMMON-LISP with its 1000 externals, most of them while they
+ * are still empty. */
+int cl_package_use_conflict_p(CL_Obj used, CL_Obj package)
+{
+    CL_Package *pkg;
+    CL_Obj uses;
+    uint32_t i, theirs, ours;
+    int conflict = 0;
+
+    if (used == package) return 0;
+    pkg_lock_read();
+    pkg = (CL_Package *)CL_OBJ_TO_PTR(package);
+    ours = externals_bound_nolock(package);
+    for (uses = pkg->use_list; !CL_NULL_P(uses); uses = cl_cdr(uses)) {
+        if (cl_car(uses) == used) goto done;
+        ours += externals_bound_nolock(cl_car(uses));
+    }
+    theirs = externals_bound_nolock(used);
+
+    if (theirs < ours) {
+        conflict = use_conflict_in_externals_nolock(used, used, package);
+    } else {
+        CL_Vector *tbl = (CL_Vector *)CL_OBJ_TO_PTR(pkg->symbols);
+        for (i = 0; !conflict && i < tbl->length; i++)
+            conflict = use_conflict_in_list_nolock(tbl->data[i], 0, used, package);
+        /* PACKAGE's own table names, then what it inherits */
+        if (!conflict)
+            conflict = use_conflict_in_externals_nolock(package, used, package);
+        for (uses = pkg->use_list; !conflict && !CL_NULL_P(uses); uses = cl_cdr(uses))
+            conflict = use_conflict_in_externals_nolock(cl_car(uses), used, package);
+    }
+done:
+    pkg_unlock();
+    return conflict;
+}
+
 /* Public API: returns CL_NIL when not found (preserved historical contract
  * for C callers that use CL_NULL_P-as-not-found).  Callers that need to
  * distinguish "found NIL" from "missing" should use
@@ -1238,11 +1362,10 @@ void cl_package_export_defined_cl_symbols(void)
  * are already filled.
  *
  * KEEP THIS LIST COMPLETE.  A %-helper defined in boot.lisp / clos.lisp but
- * missing here interns in whatever package is current at read time — CL for
- * a boot-time SOURCE load, CL-USER under `make fasl` — so the two load paths
- * produce two distinct symbols with one name, and any cross-file reference
- * (a FASL compiled on the other path, or C code) silently lands on the
- * unbound one.  Found on the real Amiga 2026-08-09: a deploy that stamped
+ * missing here interns in whatever package is current at read time: CL, both
+ * for a boot-time SOURCE load and under `make fasl` (which read in CL-USER
+ * until 2027-01) — so CL-USER does not see the helper, and a reference from
+ * another package or from C code silently lands on an unbound twin.  Found on the real Amiga 2026-08-09: a deploy that stamped
  * clos.lisp newer than clos.fasl source-compiled it against the shipped
  * boot.fasl and lost the dispatch self-heal chain, the reader/writer-IC
  * helpers, and defstruct's %REGISTER-STRUCT-CLASS MOP hookup.
@@ -1323,7 +1446,7 @@ static const char *const clos_internal_names[] = {
     "%MAKE-DIRECT-SLOT-DEF", "%MAKE-DISPATCH-CACHE",
     "%MAKE-EFFECTIVE-SLOT-DEF",
     "%MAKE-METHOD-CHAIN", "%MAKE-METHOD-DESIGNATOR-P",
-    "%MAKE-READER-DISCRIMINATOR", "%MAKE-RECURSIVE-LOCK",
+    "%MAKE-READER-DISCRIMINATOR",
     "%MAKE-STRUCT", "%MAKE-WRITER-DISCRIMINATOR",
     "%MATCH-QUALIFIER-PATTERN",
     "%MERGE-METACLASS-DEFAULT-INITARGS", "%METACLASS-P",

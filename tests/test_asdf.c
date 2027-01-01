@@ -121,7 +121,8 @@ TEST(define_package_use_conflicts)
     ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-d (:use :dp-a :dp-b))")),
                   "\"Can't inherit 'X' from 'DP-B', it is inherited from 'DP-A'\"");
     /* The same between packages DP-E uses already */
-    eval_print("(progn (make-package :dp-e :use '(:dp-b)) (use-package :dp-a :dp-e))");
+    eval_print("(let ((x (find-symbol \"X\" :dp-b))) (unexport x :dp-b)"
+               " (make-package :dp-e :use '(:dp-b :dp-a)) (export x :dp-b))");
     ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-e (:use :dp-a :dp-b))")),
                   "\"Can't inherit 'X' from 'DP-B', it is inherited from 'DP-A'\"");
     ASSERT_STR_EQ(eval_print(DP_ERR("(uiop:define-package :dp-f (:use :dp-a) (:import-from :dp-b #:x))")),

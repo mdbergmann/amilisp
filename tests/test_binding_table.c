@@ -396,7 +396,7 @@ TEST(intern_and_reader_go_through_the_table)
 TEST(inheritance_through_use_and_shadowing)
 {
     define_fixture("BTT-F");
-    eval_print("(defpackage \"BTT-F-USER\" (:use \"CL\" \"BTT-F\"))");
+    eval_print("(defpackage \"BTT-F-USER\" (:use \"CL\" \"BTT-F\") (:shadow \"OPEN\"))");
     ASSERT_STR_EQ(eval_print("(multiple-value-list (find-symbol \"FOO\" \"BTT-F-USER\"))"), "(BTT-F:FOO :INHERITED)");
     ASSERT_STR_EQ(eval_print("(let ((*package* (find-package \"BTT-F-USER\"))) (eval (read-from-string \"+one+\")))"), "1");
     /* internal setters are NOT inherited */
@@ -411,6 +411,40 @@ TEST(inheritance_through_use_and_shadowing)
     /* SHADOW of a table name in the lazy package itself builds it (it IS present) */
     eval_print("(shadow \"+U32+\" \"BTT-F\")");
     ASSERT_STR_EQ(eval_print("(list btt-f:+u32+ (nth-value 1 (find-symbol \"+U32+\" \"BTT-F\")))"), "(4294967295 :EXTERNAL)");
+}
+
+/* USE-PACKAGE sees the names of a table that are not built, on either side,
+ * and the check builds none of them. */
+TEST(use_package_conflicts_with_table_names)
+{
+    CL_Obj a, b, user;
+    define_fixture("BTT-UC");
+    define_fixture("BTT-UC2");
+    a = cl_find_package("BTT-UC", 6);
+    eval_print("(make-package \"BTT-UC-P\" :use '(\"CL\"))");
+    user = cl_find_package("BTT-UC-P", 8);
+    /* OPEN is a present export of the fixture and one of CL */
+    ASSERT_EQ_INT(cl_package_use_conflict_p(a, user), 1);
+    eval_print("(shadow \"OPEN\" \"BTT-UC-P\")");
+    a = cl_find_package("BTT-UC", 6);
+    user = cl_find_package("BTT-UC-P", 8);
+    ASSERT_EQ_INT(cl_package_use_conflict_p(a, user), 0);
+    cl_use_package(a, user);
+    /* two tables with the same names */
+    b = cl_find_package("BTT-UC2", 7);
+    user = cl_find_package("BTT-UC-P", 8);
+    ASSERT_EQ_INT(cl_package_use_conflict_p(b, user), 1);
+    /* a present symbol against a table name, and the reverse */
+    eval_print("(defpackage \"BTT-UC-Q\" (:use) (:intern \"+NEG+\"))");
+    eval_print("(defpackage \"BTT-UC-R\" (:use) (:export \"+NEG+\"))");
+    ASSERT_EQ_INT(cl_package_use_conflict_p(cl_find_package("BTT-UC2", 7),
+                                            cl_find_package("BTT-UC-Q", 8)), 1);
+    ASSERT_EQ_INT(cl_package_use_conflict_p(cl_find_package("BTT-UC-R", 8),
+                                            cl_find_package("BTT-UC2", 7)), 1);
+    ASSERT_STR_EQ(eval_print("(mapcar (lambda (p) (not (null (amilisp::%binding-table-info p)))) '(\"BTT-UC\" \"BTT-UC2\"))"),
+                  "(T T)");
+    ASSERT_STR_EQ(eval_print("(handler-case (use-package \"BTT-UC2\" \"BTT-UC-P\")"
+                             " (package-error (e) (not (null (search \"BTT-UC2:+NEG+ and BTT-UC:+NEG+\" (princ-to-string e))))))"), "T");
 }
 
 TEST(enumeration_flips_eager_and_nothing_resurrects)
@@ -760,6 +794,7 @@ int main(void)
     RUN(guards_present_exported_unbound_and_variants);
     RUN(intern_and_reader_go_through_the_table);
     RUN(inheritance_through_use_and_shadowing);
+    RUN(use_package_conflicts_with_table_names);
     RUN(enumeration_flips_eager_and_nothing_resurrects);
     RUN(reload_overwrites_present_definitions);
     RUN(export_import_on_lazy_package_flip_first);

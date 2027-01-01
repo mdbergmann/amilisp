@@ -405,6 +405,11 @@ ifeq ($(GC),immix)
 	@echo "--- test_gc_stress_regression (AMILISP_GC_STRESS_IMMIX=8: line-sweep cycles between the compactions) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS_IMMIX=8 sh $(TEST_SRCDIR)/test_gc_stress_regression.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 endif
+	@echo "--- test_package (forced compaction around the USE-PACKAGE conflict restarts) ---"
+	@$(MAKE) --no-print-directory $(GC_STRESS_BUILDDIR)/tests/test_package \
+		BUILDDIR=$(GC_STRESS_BUILDDIR) \
+		DEBUG_FLAGS="-DDEBUG_GC_STRESS"
+	@$(TEST_TMPDIR_ENV) $(GC_STRESS_BUILDDIR)/tests/test_package
 	@echo "--- test_mt_intern_stw (AMILISP_GC_STRESS=1) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_mt_intern_stw.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_mt_thread_death_hook (AMILISP_GC_STRESS=1) ---"
@@ -631,15 +636,20 @@ gen-amiga-bindings: $(HOST_BIN)
 # by the byte-string m68k AmigaOS binaries (and MorphOS), so a non-ASCII
 # string literal in lib/ fails here with the source line instead of on the
 # Amiga (tests/test_lib_fasl_portable.sh).
+# Both files are read in COMMON-LISP, as a boot from source reads them.  Read in
+# CL-USER they leave every variable name there (TEST, SCAN, DATE, ...), and
+# USE-PACKAGE of a library that exports one is a name conflict.
 fasl: $(HOST_BIN)
 	@echo "=== Compiling boot.lisp → lib/boot.fasl ==="
 	AMILISP_FASL_PORTABLE=1 $(HOST_BIN) --no-userinit --heap 24M \
+		--eval '(in-package :cl)' \
 		--eval '(compile-file "lib/boot.lisp" :output-file "lib/boot.fasl")' \
-		--eval '(quit)'
+		--eval '(cl-user::quit)'
 	@echo "=== Compiling clos.lisp → lib/clos.fasl ==="
 	AMILISP_FASL_PORTABLE=1 $(HOST_BIN) --no-userinit --heap 24M \
+		--eval '(in-package :cl)' \
 		--eval '(compile-file "lib/clos.lisp" :output-file "lib/clos.fasl")' \
-		--eval '(quit)'
+		--eval '(cl-user::quit)'
 
 # Precompile lib/amiga/** (the curated modules, AMIGA.REACTION and the
 # generated raw OS bindings) next to their sources, so an Amiga run -- the

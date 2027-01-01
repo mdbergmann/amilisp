@@ -128,6 +128,15 @@ int cl_bindtab_probe_nolock(CL_Obj package, const char *name, uint32_t len,
                             int allow_setter, int *name_idx, int *def_idx,
                             int *want_setter);
 
+/* Entry I of PACKAGE's table, as a name that points into the blob: valid until
+ * the next allocation, lock as above.  0 past the last entry, and for a
+ * package without a table.  A name with variants has several entries. */
+int cl_bindtab_name_nolock(CL_Obj package, uint32_t i,
+                           const char **name, uint32_t *len);
+
+/* The number of those entries. */
+uint32_t cl_bindtab_count_nolock(CL_Obj package);
+
 /* Build the symbol for a probe hit and return it (the setter symbol when
  * WANT_SETTER).  Allocates outside cl_package_rwlock and links under it
  * with a re-check, so a concurrent materialisation of the same name

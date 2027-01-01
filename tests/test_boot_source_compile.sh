@@ -2,9 +2,9 @@
 # Regression test: a boot-time SOURCE compile of lib/boot.lisp / lib/clos.lisp
 # must produce the same CLOS runtime as the shipped FASLs.
 #
-# Bug (real-Amiga finding 2026-08-09): boot.lisp/clos.lisp are read in
+# Bug (real-Amiga finding 2026-08-09): boot.lisp/clos.lisp were read in
 # COMMON-LISP when source-loaded at boot, but in COMMON-LISP-USER when
-# `make fasl` compiles them.  A %-helper missing from clos_internal_names[]
+# `make fasl` compiled them (in COMMON-LISP too since 2027-01).  A %-helper missing from clos_internal_names[]
 # (src/core/package.c) therefore interned as a different symbol on each path,
 # and any cross-path reference — the shipped boot.fasl calling a helper that
 # a source-compiled clos.lisp just defined — silently landed on the unbound
@@ -112,6 +112,21 @@ run_boot "$TMPD/out-src.txt"
 check "source-boot helpers fbound"     "HELPERS=T"      "$TMPD/out-src.txt"
 check "source-boot struct class-slots" "STRUCT-SLOTS=2" "$TMPD/out-src.txt"
 check "source-boot dispatch works"     "DISPATCH=42"    "$TMPD/out-src.txt"
+
+# --- A fresh CL-USER holds no leftover symbols of boot.lisp / clos.lisp, in
+# any boot mode: USE-PACKAGE of a library that exports TEST or SCAN would be a
+# name conflict.  (#1=#:s keeps the probe itself from interning there.) ---
+strays() {
+    ( cd "$TMPD" && AMILISP_FASL_CACHE_DIR="$TMPD/cache" \
+      "$AMILISP" --no-userinit --heap 8M --non-interactive --eval \
+      '(format t "STRAYS=~S~%" (remove-if (lambda (#1=#:s) (or (fboundp #1#) (not (eq (symbol-package #1#) (find-package :cl-user))))) (amilisp::%package-symbols :cl-user)))' \
+      </dev/null 2>&1 ) > "$1"
+}
+strays "$TMPD/strays-src.txt"
+check "source-boot leaves CL-USER clean" "STRAYS=NIL" "$TMPD/strays-src.txt"
+touch "$TMPD/lib/boot.fasl" "$TMPD/lib/clos.fasl"
+strays "$TMPD/strays-fasl.txt"
+check "fasl-boot leaves CL-USER clean"   "STRAYS=NIL" "$TMPD/strays-fasl.txt"
 
 # --- %-helper visibility sets must be identical across all three boots ---
 for mode in mixed src; do

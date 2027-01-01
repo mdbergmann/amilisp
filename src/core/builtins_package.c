@@ -148,6 +148,30 @@ static CL_Obj status_to_keyword(int status)
     }
 }
 
+/* USE-PACKAGE of one package.  A name conflict goes to the Lisp function
+ * AMILISP::%RESOLVE-USE-CONFLICTS (clos.lisp): it signals the PACKAGE-ERROR and
+ * returns only when a restart has settled every conflict. */
+static void use_package_checked(CL_Obj used, CL_Obj pkg)
+{
+    CL_GC_PROTECT(used);
+    CL_GC_PROTECT(pkg);
+    if (cl_package_use_conflict_p(used, pkg)) {
+        CL_Obj sym = cl_find_symbol("%RESOLVE-USE-CONFLICTS", 22,
+                                    cl_package_amilisp);
+        CL_Obj fn = CL_NULL_P(sym) ? CL_UNBOUND
+                  : ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->function;
+        CL_Obj fargs[2];
+        if (fn == CL_UNBOUND || CL_NULL_P(fn))
+            cl_error(CL_ERR_GENERAL, "USE-PACKAGE: name conflict between "
+                     "the symbols of two packages");
+        fargs[0] = used;
+        fargs[1] = pkg;
+        cl_vm_apply(fn, fargs, 2);
+    }
+    cl_use_package(used, pkg);
+    CL_GC_UNPROTECT(2);
+}
+
 /* ---- Builtins ---- */
 
 /* (make-package name &key nicknames use) */
@@ -212,15 +236,16 @@ static CL_Obj bi_make_package(CL_Obj *args, int nargs)
         CL_GC_UNPROTECT(2);
     }
 
-    /* Register */
-    cl_register_package(pkg);
-
-    /* Process :use list (cl_use_package conses — `use` is protected) */
+    /* Process :use list (this conses — `use` is protected) */
     while (!CL_NULL_P(use)) {
         CL_Obj used_pkg = coerce_to_package(cl_car(use));
-        cl_use_package(used_pkg, pkg);
+        use_package_checked(used_pkg, pkg);
         use = cl_cdr(use);
     }
+
+    /* Register: only now, so that an unknown or a conflicting package to use
+     * does not leave a half-made package behind */
+    cl_register_package(pkg);
 
     /* Process :local-nicknames list — each entry is (nick-name target-package) */
     while (!CL_NULL_P(local_nicks)) {
@@ -428,13 +453,13 @@ static CL_Obj bi_use_package(CL_Obj *args, int nargs)
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
     if (CL_PACKAGE_P(to_use) || CL_ANY_STRING_P(to_use) || CL_SYMBOL_P(to_use)) {
-        cl_use_package(coerce_to_package(to_use), pkg);
+        use_package_checked(coerce_to_package(to_use), pkg);
     } else {
-        /* List.  GC SAFETY: cl_use_package conses — protect cursor+pkg. */
+        /* List.  GC SAFETY: use_package_checked conses — protect cursor+pkg. */
         CL_GC_PROTECT(to_use);
         CL_GC_PROTECT(pkg);
         while (!CL_NULL_P(to_use)) {
-            cl_use_package(coerce_to_package(cl_car(to_use)), pkg);
+            use_package_checked(coerce_to_package(cl_car(to_use)), pkg);
             to_use = cl_cdr(to_use);
         }
         CL_GC_UNPROTECT(2);

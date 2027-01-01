@@ -1362,7 +1362,9 @@ Spec is var | (var ...) | ((keyword var) ...)."
                 :format-arguments (list ',test-form)))))
 
 ;; defpackage — define a package with :use, :export, :nicknames, :local-nicknames,
-;;   :import-from, :shadow, :shadowing-import-from, :intern options
+;;   :import-from, :shadow, :shadowing-import-from, :intern options.
+;;   They run in the order CLHS gives, whatever their order in the form:
+;;   the two shadowing options first, they settle name conflicts of :use.
 (defmacro defpackage (name &rest options)
   (let ((pkg-name (if (symbolp name) (symbol-name name) name))
         (uses nil)
@@ -1390,6 +1392,18 @@ Spec is var | (var ...) | ((keyword var) ...)."
          ,@(when shadows
              `((dolist (s ',shadows)
                  (shadow (if (symbolp s) (symbol-name s) s) pkg))))
+         ,@(mapcar (lambda (import-spec)
+                     (let ((from-pkg (car import-spec))
+                           (syms (cdr import-spec)))
+                       `(let ((src-pkg (or (find-package ,(if (symbolp from-pkg)
+                                                             (symbol-name from-pkg)
+                                                             from-pkg))
+                                           (error "Package ~A not found" ',from-pkg))))
+                          (dolist (s ',syms)
+                            (multiple-value-bind (sym status)
+                                (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)
+                              (when status (shadowing-import (list sym) pkg)))))))
+                   shadowing-import-froms)
          ,@(when uses
              `((dolist (u ',uses)
                  (use-package (or (find-package (if (symbolp u) (symbol-name u) u))
@@ -1407,18 +1421,6 @@ Spec is var | (var ...) | ((keyword var) ...)."
                                 (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)
                               (when status (import (list sym) pkg)))))))
                    import-froms)
-         ,@(mapcar (lambda (import-spec)
-                     (let ((from-pkg (car import-spec))
-                           (syms (cdr import-spec)))
-                       `(let ((src-pkg (or (find-package ,(if (symbolp from-pkg)
-                                                             (symbol-name from-pkg)
-                                                             from-pkg))
-                                           (error "Package ~A not found" ',from-pkg))))
-                          (dolist (s ',syms)
-                            (multiple-value-bind (sym status)
-                                (find-symbol (if (symbolp s) (symbol-name s) s) src-pkg)
-                              (when status (shadowing-import (list sym) pkg)))))))
-                   shadowing-import-froms)
          ,@(when interns
              `((dolist (s ',interns)
                  (intern (if (symbolp s) (symbol-name s) s) pkg))))
@@ -3941,7 +3943,7 @@ TYPE itself and NIL."
           with-recursive-lock-held
           read-memory-barrier write-memory-barrier))
 
-(in-package :cl-user)
+(in-package :cl)     ; not CL-USER, which would keep the variable names
 
 ;; JITEXPAND — show the m68k assembly the JIT emitted for a form.
 ;;
@@ -3967,7 +3969,7 @@ TYPE itself and NIL."
 ;; CADR somehow poisons the CADR function binding for later code (a
 ;; compiler-macro interaction worth chasing separately).  CAR/CDR
 ;; combinations are safe.
-(defmacro jitexpand (form)
+(defmacro cl-user::jitexpand (form)
   (let ((f form))
     (if (and (consp f) (eq (car f) 'quote) (consp (cdr f)))
         (setq f (car (cdr f))))
@@ -3992,3 +3994,5 @@ TYPE itself and NIL."
        `(progn
           (format t "; JIT disassembly of (lambda () ~S):~%" ',f)
           (amilisp::%jit-disassemble (lambda () ,f)))))))
+
+(in-package :cl-user)

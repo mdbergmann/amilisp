@@ -30,6 +30,23 @@ Convert between floats and their raw IEEE-754 bit patterns. Used by the
 | `(remove-package-local-nickname nick-name &optional package)` | function | Remove one |
 | `(package-local-nicknames package)` | function | List the local nicknames defined in a package |
 
+## Name conflicts in USE-PACKAGE
+
+`use-package`, `make-package` and the `:use` option of `defpackage` signal a
+`package-error` when a symbol of the used package has the same name as a
+different symbol that is accessible already. The message lists the pairs.
+Settle a conflict with `:shadowing-import-from` or `:shadow` in the
+`defpackage` form, or with a restart:
+
+| Restart | Effect |
+|---|---|
+| `continue` | Keep the symbols that are accessible now |
+| `amilisp::take-new` | Take the symbols of the package being used |
+
+`CL-USER` uses `AMILISP`, `EXT`, `MP`, `FFI`, `MOP` and `AMIGA` next to `CL`, so
+a library that exports names such as `make-thread` conflicts there. In a
+package of your own with `(:use :cl)` it does not.
+
 ## Type predicates
 
 | Signature | Kind | Description |

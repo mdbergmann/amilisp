@@ -12,6 +12,10 @@
 #include "core/repl.h"
 #include "platform/platform.h"
 
+#ifdef DEBUG_GC_STRESS
+extern int cl_gc_stress_ready;   /* mem.c: compact before every allocation */
+#endif
+
 static void setup(void)
 {
     platform_init();
@@ -971,6 +975,118 @@ TEST(eval_shadow_records_shadowing_symbol)
 #undef SHADOWS
 }
 
+/* The conflict check walks the shorter of its two sides; the one conflict must
+ * show from either, in a home export, a re-export and a present symbol, and
+ * every package pair of the running system must be free of conflicts. */
+TEST(use_conflict_both_directions)
+{
+    static const char *const big[] = { "UD-BIG", "UD-BIGRE" };
+    int i, roots;
+    eval_print("(progn (make-package \"UD-BIG\" :use nil) (make-package \"UD-BIGRE\" :use nil)"
+               " (dotimes (i 300) (let ((s (intern (format nil \"S~D\" i) \"UD-BIG\")))"
+               "  (export s \"UD-BIG\") (import s \"UD-BIGRE\") (export s \"UD-BIGRE\"))))");
+    eval_print("(defpackage \"UD-SMALL\" (:use) (:export \"S299\"))");
+    eval_print("(defpackage \"UD-OTHER\" (:use) (:export \"T\"))");
+    eval_print("(defpackage \"UD-PRESENT\" (:use) (:intern \"S7\"))");
+    eval_print("(defpackage \"UD-SHADOW\" (:use \"UD-SMALL\") (:shadow \"S299\"))");
+    roots = gc_root_count;
+    for (i = 0; i < 2; i++) {
+        CL_Obj b = cl_find_package(big[i], (uint32_t)strlen(big[i]));
+        CL_Obj user = cl_make_package("UD-USER");
+#define PK(n) cl_find_package(n, sizeof(n) - 1)
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, user), 0);      /* empty */
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, b), 0);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, PK("UD-SHADOW")), 0);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, PK("UD-PRESENT")), 1);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, PK("UD-OTHER")), 0);
+        CL_GC_PROTECT(b);
+        CL_GC_PROTECT(user);
+        cl_use_package(b, user);                                   /* big used */
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, user), 0);      /* already */
+        ASSERT_EQ_INT(cl_package_use_conflict_p(PK("UD-SMALL"), user), 1);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(PK("UD-OTHER"), user), 0);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(PK("UD-BIG"), user), 0);
+        ASSERT_EQ_INT(cl_package_use_conflict_p(PK("UD-BIGRE"), user), 0);
+        user = cl_make_package("UD-USER");
+        cl_use_package(PK("UD-SMALL"), user);                      /* small used */
+        ASSERT_EQ_INT(cl_package_use_conflict_p(b, user), 1);
+        CL_GC_UNPROTECT(2);
+#undef PK
+    }
+    ASSERT_EQ_INT(gc_root_count, roots);
+    ASSERT_STR_EQ(eval_print(
+        "(let ((bad nil)) (dolist (p '(\"CL\" \"EXT\" \"AMILISP\" \"MOP\" \"MP\" \"FFI\" \"AMIGA\") bad)"
+        " (dolist (q (package-use-list \"CL-USER\"))"
+        "  (do-external-symbols (s p)"
+        "   (multiple-value-bind (o st) (find-symbol (symbol-name s) q)"
+        "    (when (and (eq st :external) (not (eq s o))) (pushnew (symbol-name s) bad)))))))"),
+        "NIL");
+}
+
+/* A name conflict calls into Lisp from USE-PACKAGE / MAKE-PACKAGE, the latter
+ * with a package that is not registered yet.  The DEBUG_GC_STRESS build
+ * (make test-gc-stress) runs this with a compaction before every allocation. */
+TEST(use_conflict_restarts_under_gc_stress)
+{
+    static const char *const forms[] = {
+        /* MAKE-PACKAGE, both restarts */
+        "(gs-restart 'continue (lambda () (make-package \"GS-MK\" :use '(\"GS-U1\" \"GS-U2\"))))",
+        "(gs-state \"GS-MK\")",
+        "(gs-restart 'amilisp::take-new (lambda () (make-package \"GS-MT\" :use '(\"GS-U1\" \"GS-U2\"))))",
+        "(gs-state \"GS-MT\")",
+        /* USE-PACKAGE, both restarts */
+        "(progn (make-package \"GS-UK\" :use '(\"GS-U1\"))"
+        " (gs-restart 'continue (lambda () (use-package \"GS-U2\" \"GS-UK\"))))",
+        "(gs-state \"GS-UK\")",
+        "(progn (make-package \"GS-UT\" :use '(\"GS-U1\"))"
+        " (gs-restart 'amilisp::take-new (lambda () (use-package \"GS-U2\" \"GS-UT\"))))",
+        "(gs-state \"GS-UT\")",
+        /* an aborted MAKE-PACKAGE leaves nothing behind */
+        "(handler-case (make-package \"GS-A\" :use '(\"GS-U1\" \"GS-U2\"))"
+        " (package-error () (find-package \"GS-A\")))",
+        /* :SHADOWING-IMPORT-FROM takes effect before :USE */
+        "(progn (defpackage \"GS-D\" (:use \"GS-U1\" \"GS-U2\")"
+        " (:shadowing-import-from \"GS-U2\" \"X\")) (gs-state \"GS-D\"))"
+    };
+    /* home of X, home of Y, shadowing symbols, use list */
+#define GS_KEPT "(\"GS-U1\" \"GS-U1\" (\"X\") (\"GS-U1\" \"GS-U2\"))"
+#define GS_TOOK "(\"GS-U2\" \"GS-U1\" (\"X\") (\"GS-U1\" \"GS-U2\"))"
+    static const char *const expected[] = {
+        "T", GS_KEPT, "T", GS_TOOK,
+        "T", GS_KEPT, "T", GS_TOOK,
+        "NIL", GS_TOOK
+    };
+#undef GS_KEPT
+#undef GS_TOOK
+    enum { N = sizeof(forms) / sizeof(forms[0]) };
+    static char got[N][128];
+    int i, roots;
+
+    eval_print("(defpackage \"GS-U1\" (:use) (:export \"X\" \"Y\"))");
+    eval_print("(defpackage \"GS-U2\" (:use) (:export \"X\"))");
+    eval_print("(defun gs-restart (name thunk)"
+               " (handler-bind ((package-error (lambda (e) (declare (ignore e))"
+               "                                 (invoke-restart name))))"
+               "  (funcall thunk) t))");
+    eval_print("(defun gs-state (p)"
+               " (flet ((home (n) (package-name (symbol-package (find-symbol n p)))))"
+               "  (list (home \"X\") (home \"Y\")"
+               "        (mapcar #'symbol-name (package-shadowing-symbols p))"
+               "        (sort (mapcar #'package-name (package-use-list p)) #'string<))))");
+    roots = gc_root_count;
+#ifdef DEBUG_GC_STRESS
+    cl_gc_stress_ready = 1;
+#endif
+    for (i = 0; i < N; i++)
+        snprintf(got[i], sizeof(got[i]), "%s", eval_print(forms[i]));
+#ifdef DEBUG_GC_STRESS
+    cl_gc_stress_ready = 0;
+#endif
+    for (i = 0; i < N; i++)
+        ASSERT_STR_EQ(got[i], expected[i]);
+    ASSERT_EQ_INT(gc_root_count, roots);
+}
+
 TEST(eval_package_use_conflicts)
 {
 #define UC(rest) "(sort (mapcar 'symbol-name (%package-use-conflicts " rest ")) 'string<)"
@@ -1360,7 +1476,9 @@ int main(void)
     RUN(eval_unintern_drops_export_and_shadowing);
     RUN(eval_shadowing_import_inherited);
     RUN(eval_shadow_records_shadowing_symbol);
+    RUN(use_conflict_both_directions);
     RUN(eval_package_use_conflicts);
+    RUN(use_conflict_restarts_under_gc_stress);
 
     /* do-symbols / do-external-symbols */
     RUN(eval_do_symbols);
