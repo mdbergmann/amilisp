@@ -358,7 +358,7 @@ static void out_char(int ch)
              * its real codepoint (not a truncated byte) — mirrors the string
              * stream path. */
             char utf8[4];
-            int nb = cl_utf8_encode(ch, utf8), j;
+            int nb = cl_utf8_encode_any(ch, utf8), j;
             for (j = 0; j < nb && out_pos < out_size - 1; j++)
                 out_buf[out_pos++] = utf8[j];
         } else
@@ -369,7 +369,7 @@ static void out_char(int ch)
 #ifdef CL_WIDE_STRINGS
         if (ch > 0x7F) {
             char utf8[5];
-            int nb = cl_utf8_encode(ch, utf8);
+            int nb = cl_utf8_encode_external(ch, utf8);
             if (nb > 0) { utf8[nb] = '\0'; platform_write_string(utf8); }
         } else
 #endif

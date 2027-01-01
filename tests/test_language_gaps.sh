@@ -42,6 +42,17 @@ check() {   # DESC PATTERN OUTPUT
 check "portable cases" "^GAPS-DONE 0 failures" \
       "$(run "$(native_path "$HERE/amiga/language-gaps.lisp")")"
 
+# A file is valid UTF-8: a surrogate is written as U+FFFD, not left out.
+cat > "$TMP/surrogate.lisp" <<EOF2
+(with-open-file (o "$NTMP/sur.txt" :direction :output :if-exists :supersede)
+  (write-char #\a o) (write-char (code-char #xD800) o) (write-char #\b o)
+  (write-string (concatenate 'string "c" (string (code-char #xDFFF)) "d") o))
+(with-open-file (i "$NTMP/sur.txt" :element-type '(unsigned-byte 8))
+  (format t "~&SUR=~S~%" (loop for b = (read-byte i nil) while b collect b)))
+EOF2
+check "a surrogate written to a file" \
+      "^SUR=(97 239 191 189 98 99 239 191 189 100)" "$(run "$TMP/surrogate.lisp")"
+
 # One literal holding 70000 distinct conses, a second reference to the last
 # of them, and a cycle through the first: ids beyond 16 bits, both as
 # definitions and as references.

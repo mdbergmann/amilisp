@@ -1068,7 +1068,7 @@ static CL_Obj read_string(void)
 #ifdef CL_WIDE_STRINGS
         if (ch > 0x7F) {
             char tmp[4];
-            int nb = cl_utf8_encode(ch, tmp);
+            int nb = cl_utf8_encode_any(ch, tmp);
             int j;
             RDSTR_ENSURE(nb);
             for (j = 0; j < nb; j++)

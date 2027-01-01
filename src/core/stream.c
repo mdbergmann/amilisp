@@ -1346,7 +1346,7 @@ void cl_stream_write_char(CL_Obj stream, int ch)
 #ifdef CL_WIDE_STRINGS
             if (encode) {
                 char utf8[5];
-                int nb = cl_utf8_encode(ch, utf8);
+                int nb = cl_utf8_encode_external(ch, utf8);
                 if (nb > 0) { utf8[nb] = '\0'; platform_write_string(utf8); }
             } else
 #endif
@@ -1362,7 +1362,7 @@ void cl_stream_write_char(CL_Obj stream, int ch)
 #ifdef CL_WIDE_STRINGS
             if (encode) {
                 char utf8[4];
-                int nb = cl_utf8_encode(ch, utf8);
+                int nb = cl_utf8_encode_external(ch, utf8);
                 if (nb > 0)
                     platform_file_write_buf((PlatformFile)st->handle_id, utf8, (uint32_t)nb);
             } else
@@ -1370,11 +1370,12 @@ void cl_stream_write_char(CL_Obj stream, int ch)
             platform_file_write_char((PlatformFile)st->handle_id, ch);
             break;
         case CL_STREAM_STRING:
-            /* String output buffers store raw bytes; encode UTF-8 for non-ASCII */
+            /* String output buffers store raw bytes; encode UTF-8 for non-ASCII
+             * (cl_get_output_stream_string decodes, so any character will do) */
 #ifdef CL_WIDE_STRINGS
             if (encode) {
                 char utf8[4];
-                int nb = cl_utf8_encode(ch, utf8);
+                int nb = cl_utf8_encode_any(ch, utf8);
                 int j;
                 for (j = 0; j < nb; j++)
                     cl_stream_outbuf_putchar(st, (unsigned char)utf8[j]);
@@ -1386,7 +1387,7 @@ void cl_stream_write_char(CL_Obj stream, int ch)
 #ifdef CL_WIDE_STRINGS
             if (encode) {
                 char utf8[4];
-                int nb = cl_utf8_encode(ch, utf8);
+                int nb = cl_utf8_encode_external(ch, utf8);
                 if (nb > 0)
                     wr = platform_socket_write_buf((PlatformSocket)st->handle_id, utf8, (uint32_t)nb);
             } else

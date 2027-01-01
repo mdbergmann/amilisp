@@ -3981,7 +3981,7 @@ static const char *module_name_cstr(CL_Obj arg, uint32_t *len_out, char *charbuf
            denotes the singleton string containing just that character.
            Use caller-supplied stack buffer so concurrent calls from different
            threads don't race on shared state. */
-        int nb = cl_utf8_encode(CL_CHAR_VAL(arg), charbuf);
+        int nb = cl_utf8_encode_external(CL_CHAR_VAL(arg), charbuf);
         if (nb < 0) nb = 0;
         charbuf[nb] = '\0';
         *len_out = (uint32_t)nb;

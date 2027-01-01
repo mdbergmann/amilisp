@@ -1394,7 +1394,7 @@ static CL_Obj bi_schar_accessor(CL_Obj *args, int n)
 static CL_Obj bi_string_coerce(CL_Obj *args, int n)
 {
     CL_UNUSED(n);
-    if (CL_ANY_STRING_P(args[0])) return args[0];
+    if (CL_ANY_STRING_P(args[0]) || CL_STRING_VECTOR_P(args[0])) return args[0];
     if (CL_NULL_P(args[0])) return cl_make_string("NIL", 3);
     if (CL_SYMBOL_P(args[0])) {
         return cl_name_to_string(((CL_Symbol *)CL_OBJ_TO_PTR(args[0]))->name);

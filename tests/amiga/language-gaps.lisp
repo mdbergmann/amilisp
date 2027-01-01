@@ -499,6 +499,37 @@
      (let ((s (make-array 3 :element-type 'character :initial-contents "FOX" :fill-pointer 2)))
        (list (eq (intern s) 'fo) (eq (find-symbol s) 'fo) (symbol-name (make-symbol s)))))
 
+(gap "STRING returns a string with a fill pointer itself" t
+     (let ((s (make-array 3 :element-type 'character :initial-contents "FOX" :fill-pointer 2)))
+       (eq s (string s))))
+
+;; CODE-CHAR makes characters of the surrogate codes, so strings hold them;
+;; string streams, the reader and READ-LINE must not lose or change one.
+(when (> char-code-limit #x10000)
+  (let* ((s (gap-name 97 #xd800 #x3bb #xdfff 98))
+         (codes (gap-codes s))
+         (pair (gap-name #xd83d #xde00)))
+    (gap "surrogates through string output" '(t t t t t t)
+         (flet ((same (x) (equal (gap-codes x) codes)))
+           (list (same (with-output-to-string (o) (write-string s o)))
+                 (same (with-output-to-string (o) (map nil (lambda (c) (write-char c o)) s)))
+                 (same (princ-to-string s))
+                 (same (format nil "~A" s))
+                 (same (format nil s))
+                 (same (let ((v (make-array 0 :element-type 'character
+                                              :fill-pointer 0 :adjustable t)))
+                         (with-output-to-string (o v) (write-string s o))
+                         v)))))
+    (gap "surrogates through string input" (list codes codes codes)
+         (list (with-input-from-string (i s) (gap-codes (read-line i)))
+               (gap-codes (read-from-string (prin1-to-string s)))
+               (gap-codes (read-from-string (concatenate 'string "\"" s "\"")))))
+    (gap "a pair of surrogates stays two characters" '(#xd83d #xde00)
+         (gap-codes (with-output-to-string (o) (write-string pair o))))
+    (gap "a surrogate in an error message" t
+         (handler-case (error "bad ~A" s)
+           (error (e) (equal (last (gap-codes (princ-to-string e)) 5) codes))))))
+
 (when (> char-code-limit #x10000)
   (let* ((lam (code-char #x3bb)) (name (string lam))
          (mixed (gap-name 97 233 #x3bb 32 #x1f600))

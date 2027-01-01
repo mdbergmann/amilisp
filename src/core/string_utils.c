@@ -58,9 +58,7 @@ CL_Obj cl_string_copy(CL_Obj str)
 
 /* --- Symbol and package names (see string_utils.h) --- */
 
-/* UTF-8 without the checks of cl_utf8_encode: CODE-CHAR makes surrogates
- * too, and every character needs an encoding of its own. */
-static uint32_t name_put_char(int ch, char *out)
+int cl_utf8_encode_any(int ch, char *out)
 {
     uint32_t c = (uint32_t)ch;
     if (c < 0x80) {
@@ -182,7 +180,7 @@ uint32_t cl_name_bytes(CL_Obj str, char *buf, uint32_t size)
     for (i = 0; i < len; i++) {
         char enc[4];
         uint32_t k, m = 1;
-        if (encode) m = name_put_char(NAME_CH(i), enc);
+        if (encode) m = (uint32_t)cl_utf8_encode_any(NAME_CH(i), enc);
         else enc[0] = (char)NAME_CH(i);
         for (k = 0; k < m; k++, n++)
             if (n < size) buf[n] = enc[k];
@@ -426,7 +424,8 @@ int cl_utf8_encode(int cp, char *buf)
     return 0;  /* Code point out of range */
 }
 
-int cl_utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint)
+static int utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint,
+                       int surrogates)
 {
     unsigned char b0;
     int cp, expected;
@@ -480,13 +479,29 @@ int cl_utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint)
     }
 
     /* Reject surrogates and out-of-range */
-    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+    if ((cp >= 0xD800 && cp <= 0xDFFF && !surrogates) || cp > 0x10FFFF) {
         *codepoint = 0xFFFD;
         return expected;
     }
 
     *codepoint = cp;
     return expected;
+}
+
+int cl_utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint)
+{
+    return utf8_decode(buf, buflen, codepoint, 0);
+}
+
+int cl_utf8_decode_any(const unsigned char *buf, uint32_t buflen, int *codepoint)
+{
+    return utf8_decode(buf, buflen, codepoint, 1);
+}
+
+int cl_utf8_encode_external(int ch, char *buf)
+{
+    int nb = cl_utf8_encode(ch, buf);
+    return nb > 0 ? nb : cl_utf8_encode(0xFFFD, buf);
 }
 
 #ifdef CL_WIDE_STRINGS  /* wide-string <-> UTF-8 conversion helpers */
@@ -533,8 +548,8 @@ CL_Obj cl_utf8_to_cl_string(const char *buf, uint32_t len)
         uint32_t pos = 0;
         while (pos < len) {
             int cp;
-            int nb = cl_utf8_decode((const unsigned char *)buf + pos,
-                                    len - pos, &cp);
+            int nb = cl_utf8_decode_any((const unsigned char *)buf + pos,
+                                        len - pos, &cp);
             if (nb == 0) break;
             cp_count++;
             pos += (uint32_t)nb;
@@ -548,8 +563,8 @@ CL_Obj cl_utf8_to_cl_string(const char *buf, uint32_t len)
             pos = 0;
             while (pos < len && ci < cp_count) {
                 int cp;
-                int nb = cl_utf8_decode((const unsigned char *)buf + pos,
-                                        len - pos, &cp);
+                int nb = cl_utf8_decode_any((const unsigned char *)buf + pos,
+                                            len - pos, &cp);
                 if (nb == 0) break;
                 ws->data[ci++] = (uint32_t)cp;
                 pos += (uint32_t)nb;

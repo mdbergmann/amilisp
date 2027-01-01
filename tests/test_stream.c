@@ -3367,6 +3367,30 @@ TEST(utf8_encode_4byte)
     ASSERT_EQ_INT((unsigned char)buf[3], 0x80);
 }
 
+/* The pair for the runtime's own buffers carries surrogates, and agrees with
+ * the strict one on everything else; the encoder for text that leaves the
+ * runtime writes U+FFFD. */
+TEST(utf8_any_and_external)
+{
+    static const int cps[] = { 0, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xD800, 0xDBFF,
+                               0xDC00, 0xDFFF, 0xE000, 0xFFFD, 0xFFFF, 0x10000, 0x10FFFF };
+    unsigned i;
+    for (i = 0; i < sizeof(cps) / sizeof(cps[0]); i++) {
+        char a[4], b[4];
+        int cp = -1, sur = cps[i] >= 0xD800 && cps[i] <= 0xDFFF;
+        int na = cl_utf8_encode_any(cps[i], a), nb = cl_utf8_encode(cps[i], b);
+        ASSERT_EQ_INT(cl_utf8_decode_any((const unsigned char *)a, (uint32_t)na, &cp), na);
+        ASSERT_EQ_INT(cp, cps[i]);
+        ASSERT_EQ_INT(cl_utf8_decode((const unsigned char *)a, (uint32_t)na, &cp), na);
+        ASSERT_EQ_INT(cp, sur ? 0xFFFD : cps[i]);
+        ASSERT_EQ_INT(nb, sur ? 0 : na);
+        if (!sur) ASSERT(memcmp(a, b, (size_t)na) == 0);
+        nb = cl_utf8_encode_external(cps[i], b);
+        ASSERT_EQ_INT(nb, na);
+        ASSERT(memcmp(b, sur ? "\xEF\xBF\xBD" : a, (size_t)nb) == 0);
+    }
+}
+
 TEST(utf8_encode_reject_surrogate)
 {
     char buf[4];
@@ -5561,6 +5585,7 @@ int main(void)
     RUN(utf8_encode_3byte);
     RUN(utf8_encode_4byte);
     RUN(utf8_encode_reject_surrogate);
+    RUN(utf8_any_and_external);
     RUN(utf8_encode_reject_too_large);
     RUN(utf8_decode_ascii);
     RUN(utf8_decode_2byte);

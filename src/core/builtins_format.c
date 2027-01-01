@@ -89,9 +89,11 @@ static const char *fmt_str_as_utf8(CL_Obj str_obj, char **out_alloc)
 #ifdef CL_WIDE_STRINGS
     if (CL_WIDE_STRING_P(str_obj)) {
         CL_WideString *ws = (CL_WideString *)CL_OBJ_TO_PTR(str_obj);
-        uint32_t budget = ws->length * 4 + 1;
-        char *buf = (char *)fmt_alloc(budget);
-        cl_wide_string_to_utf8(str_obj, buf, budget);
+        uint32_t i, pos = 0;
+        char *buf = (char *)fmt_alloc(ws->length * 4 + 1);
+        for (i = 0; i < ws->length; i++)
+            pos += (uint32_t)cl_utf8_encode_any((int)ws->data[i], buf + pos);
+        buf[pos] = '\0';
         *out_alloc = buf;
         return buf;
     }
@@ -2154,7 +2156,7 @@ static void fmt_run(FmtCtx *ctx)
             int cp = 0xFFFD;
             int nb;
             while (avail < 4 && bytes[avail] != 0) avail++;
-            nb = cl_utf8_decode(bytes, avail, &cp);
+            nb = cl_utf8_decode_any(bytes, avail, &cp);
             if (nb < 1) nb = 1;
             cl_stream_write_char(ctx->stream, cp);
             ctx->pos += nb;

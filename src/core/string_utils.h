@@ -130,6 +130,18 @@ int cl_utf8_encode(int codepoint, char *buf);
  * Returns the number of bytes consumed (1–4), or 0 on invalid/truncated. */
 int cl_utf8_decode(const unsigned char *buf, uint32_t buflen, int *codepoint);
 
+/* The same pair for text that stays inside the runtime -- the buffers of
+ * string streams, the reader, READ-LINE, FORMAT.  CODE-CHAR makes characters
+ * of the surrogate codes #xD800..#xDFFF too; UTF-8 has no form for them, and
+ * these two use the three bytes the scheme would give, so that no character
+ * is lost on the way through a buffer. */
+int cl_utf8_encode_any(int codepoint, char *buf);
+int cl_utf8_decode_any(const unsigned char *buf, uint32_t buflen, int *codepoint);
+
+/* For text that leaves the runtime (file, socket, console): always valid
+ * UTF-8, U+FFFD in place of a surrogate. */
+int cl_utf8_encode_external(int codepoint, char *buf);
+
 /* --- Symbol and package names ---
  * A name is stored as a base string, one byte per character, and all of C
  * reads it that way.  A name with a character above #xFF is stored as
@@ -195,6 +207,7 @@ uint32_t cl_wide_string_to_utf8(CL_Obj wide_str, char *buf, uint32_t buf_size);
 
 /* Decode a UTF-8 byte buffer into a CL string.
  * If all bytes are <= 127, creates a base string; otherwise a wide string.
+ * For the runtime's own buffers: surrogates as cl_utf8_encode_any writes them.
  * Allocates — may trigger GC. */
 CL_Obj cl_utf8_to_cl_string(const char *buf, uint32_t len);
 #endif

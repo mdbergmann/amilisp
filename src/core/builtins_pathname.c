@@ -434,7 +434,7 @@ static int string_desig_to_cbuf(CL_Obj arg, char *buf, uint32_t bufsz)
         } else {
 #ifdef CL_WIDE_STRINGS
             char u8[4];
-            int nb = cl_utf8_encode(ch, u8), j;
+            int nb = cl_utf8_encode_external(ch, u8), j;
             for (j = 0; j < nb && pos < bufsz - 1; j++)
                 buf[pos++] = u8[j];
 #else

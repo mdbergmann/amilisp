@@ -354,9 +354,8 @@ static CL_Obj bi_read_line(CL_Obj *args, int n)
         /* Encode code points as UTF-8 into the byte buffer */
         {
             char utf8[4];
-            int nb = cl_utf8_encode(ch, utf8);
+            int nb = cl_utf8_encode_any(ch, utf8);
             int j;
-            if (nb == 0) { nb = 1; utf8[0] = '?'; }
             if (len + (uint32_t)nb >= cap) {
                 uint32_t new_cap = cap * 2;
                 char *new_buf;
