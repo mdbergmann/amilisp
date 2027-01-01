@@ -115,6 +115,14 @@ uint32_t a64_lsl_imm(int sf, int rd, int rn, int shift)
 uint32_t a64_smull(int rd, int rn, int rm)
 { return 0x9B207C00u | (R5(rm) << 16) | (R5(rn) << 5) | R5(rd); }
 
+/* MADD rd, rn, rm, zr. */
+uint32_t a64_mul(int sf, int rd, int rn, int rm)
+{ return 0x1B007C00u | SF(sf) | (R5(rm) << 16) | (R5(rn) << 5) | R5(rd); }
+
+/* SMULH xd, xn, xm: the upper half of the signed 128-bit product. */
+uint32_t a64_smulh(int rd, int rn, int rm)
+{ return 0x9B407C00u | (R5(rm) << 16) | (R5(rn) << 5) | R5(rd); }
+
 /* Conditional select: sf 0 0 11010100 Rm cond 0 o2 Rn Rd. */
 uint32_t a64_csel(int sf, int rd, int rn, int rm, A64Cond cond)
 {

@@ -72,7 +72,9 @@ OSR, `regalloc2`.
 
 ## Architecture constraints from our runtime
 
-- `CL_Obj` is a 32-bit arena offset, tag bit 0 = fixnum
+- `CL_Obj` is 32 bits wide (64 with `OBJ64=1`: `specs/obj64.md`, "The arm64
+  JIT"; this document describes the 32-bit layout), a heap reference is an
+  arena offset, tag bit 0 = fixnum
   (`src/core/types.h`).  All Lisp values are handled in `w` registers;
   a heap address is `arena_base + uxtw(obj)`, which AArch64 addresses in
   one instruction: `ldr w0, [x23, w1, uxtw]`.

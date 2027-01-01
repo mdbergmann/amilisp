@@ -11,7 +11,8 @@
  * Register numbers are 0..30; 31 is the zero register (WZR/XZR) in data
  * processing and the stack pointer in loads, stores and ADD/SUB immediate,
  * exactly as the architecture defines it.  SF selects the width: 0 for the
- * 32-bit W form (all CL_Obj values), 1 for the 64-bit X form (pointers).
+ * 32-bit W form, 1 for the 64-bit X form (pointers; CL_Obj values under
+ * CL_OBJ64, which are W values otherwise).
  *
  * Portable C99: compiled into every host build so the encoder tests run on
  * x86-64 too; only the JIT_A64 build executes what it produces.
@@ -71,6 +72,8 @@ uint32_t a64_asr_imm (int sf, int rd, int rn, int shift);
 uint32_t a64_lsl_imm (int sf, int rd, int rn, int shift);
 uint32_t a64_lsr_imm (int sf, int rd, int rn, int shift);
 uint32_t a64_smull   (int rd, int rn, int rm);           /* xd = wn * wm, signed */
+uint32_t a64_mul     (int sf, int rd, int rn, int rm);   /* rd = rn * rm, low word */
+uint32_t a64_smulh   (int rd, int rn, int rm);           /* xd = (xn * xm) >> 64, signed */
 uint32_t a64_cmp_sxtw(int rn, int rm);                   /* CMP xn, wm, SXTW */
 uint32_t a64_csel    (int sf, int rd, int rn, int rm, A64Cond cond);
 uint32_t a64_cset    (int sf, int rd, A64Cond cond);

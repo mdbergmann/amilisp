@@ -58,6 +58,12 @@
  * result, x9, x12 and x16/x17 scratch.  x18 (reserved on Apple) is never
  * used.
  *
+ * The object word is 32 or 64 bits wide (CL_OBJ64, specs/obj64.md): OBJ_SIZE,
+ * OBJ_SHIFT and OBJ_SF below are its size, and every w register above that
+ * holds a CL_Obj is the x register in the 64-bit layout.  A heap reference is
+ * a 32-bit arena offset zero-extended to the word in both, so the address of
+ * an object is x23 + the w half (UXTW) in both.
+ *
  * GC ("Rule 1"): before every helper call the code flushes the cache and
  * writes cl_vm.sp from x20, so every live value is below sp -- a root both collectors forward in
  * place -- and holds no CL_Obj in a register across the call.  Constants
@@ -107,6 +113,22 @@ typedef CL_Obj (*a64_entry_t)(CL_Thread *thr, CL_Obj *bp, uint32_t nargs,
 #define R_STK   27
 #define R_KEEP  28
 
+/* The object word: its size in bytes, the shift that scales a slot count by
+ * it, and the SF bit of an instruction on a whole CL_Obj. */
+#ifdef CL_OBJ64
+#define OBJ_SIZE  8
+#define OBJ_SHIFT 3
+#define OBJ_SF    1
+#else
+#define OBJ_SIZE  4
+#define OBJ_SHIFT 2
+#define OBJ_SF    0
+#endif
+typedef char a64_obj_word[(sizeof(CL_Obj) == OBJ_SIZE &&
+                           (1 << OBJ_SHIFT) == OBJ_SIZE) ? 1 : -1];
+/* N object words in bytes. */
+#define OBJ_BYTES(n) ((uint32_t)OBJ_SIZE * (uint32_t)(n))
+
 /* CL_Thread fields the code reads through x19.  Each must fit the scaled
  * unsigned-offset form of its access size. */
 #define OFF_VM_STACK      ((uint32_t)offsetof(CL_Thread, vm.stack))
@@ -142,13 +164,15 @@ typedef char a64_sp_is_int[(sizeof(((CL_Thread *)0)->vm.sp) == 4 &&
 typedef char a64_frame_ip_fits[(offsetof(CL_Frame, ip) % 4 == 0 &&
                                 offsetof(CL_Frame, ip) < 16380 &&
                                 sizeof(((CL_Frame *)0)->ip) == 4) ? 1 : -1];
-typedef char a64_cell_closure_layout[(offsetof(CL_Cell, value) == 4 &&
-                                      offsetof(CL_Closure, upvalues) == 8) ? 1 : -1];
-typedef char a64_heap_layout[(offsetof(CL_Cons, car) == 4 && offsetof(CL_Cons, cdr) == 8 &&
-                              offsetof(CL_Symbol, value) == 8 &&
-                              offsetof(CL_Struct, n_slots) == 8 &&
-                              offsetof(CL_Struct, slots) == 12 &&
-                              CL_HDR_TYPE_SHIFT == 24 && TYPE_CONS == 0 &&
+typedef char a64_cell_closure_layout[(offsetof(CL_Cell, value) == OBJ_SIZE &&
+                                      offsetof(CL_Closure, upvalues) == 2 * OBJ_SIZE) ? 1 : -1];
+typedef char a64_heap_layout[(sizeof(CL_Header) == OBJ_SIZE &&
+                              offsetof(CL_Cons, car) == OBJ_SIZE &&
+                              offsetof(CL_Cons, cdr) == 2 * OBJ_SIZE &&
+                              offsetof(CL_Symbol, value) == 2 * OBJ_SIZE &&
+                              offsetof(CL_Struct, n_slots) == 2 * OBJ_SIZE &&
+                              offsetof(CL_Struct, slots) == 3 * OBJ_SIZE &&
+                              CL_HDR_TYPE_SHIFT == (OBJ_SF ? 32 : 24) && TYPE_CONS == 0 &&
                               CL_UNBOUND == (CL_Obj)0xFFFFFFF6u) ? 1 : -1];
 
 /* What a direct call's hit path reads and writes (emit_direct_call): the
@@ -180,12 +204,12 @@ typedef char a64_direct_layout[(sizeof(((CL_Thread *)0)->c_stack_base) == 8 &&
                                 sizeof(((CL_Thread *)0)->vm.frame_size) == 4 &&
                                 sizeof(((CL_Thread *)0)->nlx_top) == 4 &&
                                 sizeof(((CL_Thread *)0)->jit_tail_pending) == 4 &&
-                                offsetof(CL_Closure, bytecode) == 4 &&
+                                offsetof(CL_Closure, bytecode) == OBJ_SIZE &&
                                 sizeof(((CL_Bytecode *)0)->code) == 8 &&
                                 sizeof(((CL_Bytecode *)0)->constants) == 8 &&
                                 sizeof(((CL_Bytecode *)0)->n_locals) == 2 &&
                                 sizeof(((CL_Bytecode *)0)->native_code) == 8 &&
-                                sizeof(((CL_Frame *)0)->bytecode) == 4 &&
+                                sizeof(((CL_Frame *)0)->bytecode) == OBJ_SIZE &&
                                 sizeof(((CL_Frame *)0)->code) == 8 &&
                                 sizeof(((CL_Frame *)0)->constants) == 8 &&
                                 sizeof(((CL_Frame *)0)->bp) == 4 &&
@@ -371,11 +395,11 @@ static void emit_sub_x(Gen *g, int rd, int rn, uint32_t imm)
     E(a64_sub_reg(1, rd, rn, 17));
 }
 
-/* cl_vm.sp = (x20 - x27) / 4: every value of the frame is now a root. */
+/* cl_vm.sp = (x20 - x27) / OBJ_SIZE: every value of the frame is now a root. */
 static void emit_sync_sp(Gen *g)
 {
     E(a64_sub_reg(1, 9, R_TOP, R_STK));
-    E(a64_lsr_imm(1, 9, 9, 2));
+    E(a64_lsr_imm(1, 9, 9, OBJ_SHIFT));
     E(a64_str_uoff(4, 9, R_THR, OFF_VM_SP));
 }
 
@@ -405,48 +429,48 @@ static void emit_call(Gen *g, const void *fn)
     g->mv1 = 0;
 }
 
-static void emit_push(Gen *g, int r)   { E(a64_str_post(4, r, R_TOP, 4)); }
+static void emit_push(Gen *g, int r)   { E(a64_str_post(OBJ_SIZE, r, R_TOP, OBJ_SIZE)); }
 /* The K-th value from the top (1 = TOS), not popped. */
 static void emit_peek(Gen *g, int r, uint32_t k)
 {
-    uint32_t w = a64_ldur(4, r, R_TOP, -4 * (int32_t)k);
+    uint32_t w = a64_ldur(OBJ_SIZE, r, R_TOP, -OBJ_SIZE * (int32_t)k);
     if (w != A64_BAD) { E(w); return; }
-    emit_sub_x(g, 17, R_TOP, 4 * k);
-    E(a64_ldr_uoff(4, r, 17, 0));
+    emit_sub_x(g, 17, R_TOP, OBJ_BYTES(k));
+    E(a64_ldr_uoff(OBJ_SIZE, r, 17, 0));
 }
 static void emit_poke(Gen *g, int r, uint32_t k)
 {
-    E(a64_stur(4, r, R_TOP, -4 * (int32_t)k));
+    E(a64_stur(OBJ_SIZE, r, R_TOP, -OBJ_SIZE * (int32_t)k));
 }
 static void emit_drop(Gen *g, uint32_t n)
 {
-    if (n) emit_sub_x(g, R_TOP, R_TOP, 4 * n);
+    if (n) emit_sub_x(g, R_TOP, R_TOP, OBJ_BYTES(n));
 }
 static void emit_load_local(Gen *g, int r, uint32_t slot)
 {
-    E(a64_ldr_uoff(4, r, R_BP, 4 * slot));
+    E(a64_ldr_uoff(OBJ_SIZE, r, R_BP, OBJ_BYTES(slot)));
 }
 static void emit_store_local(Gen *g, int r, uint32_t slot)
 {
-    E(a64_str_uoff(4, r, R_BP, 4 * slot));
+    E(a64_str_uoff(OBJ_SIZE, r, R_BP, OBJ_BYTES(slot)));
 }
 static void emit_load_const(Gen *g, int r, uint32_t idx)
 {
-    uint32_t w = a64_ldr_uoff(4, r, R_K, 4 * idx);
+    uint32_t w = a64_ldr_uoff(OBJ_SIZE, r, R_K, OBJ_BYTES(idx));
     if (w != A64_BAD) { E(w); return; }
-    a64_mov_imm(&g->a, 0, 17, 4 * idx);
-    E(a64_ldr_w_uxtw(r, R_K, 17));
+    emit_add_x(g, 17, R_K, OBJ_BYTES(idx));
+    E(a64_ldr_uoff(OBJ_SIZE, r, 17, 0));
 }
 /* xRD = &bc->constants[IDX]. */
 static void emit_const_addr(Gen *g, int rd, uint32_t idx)
 {
-    emit_add_x(g, rd, R_K, 4 * idx);
+    emit_add_x(g, rd, R_K, OBJ_BYTES(idx));
 }
 /* wR = T, read through the CL_T global (a collection may move the symbol). */
 static void emit_load_t(Gen *g, int r)
 {
     emit_ldr_lit64(g, r, &CL_T);
-    E(a64_ldr_uoff(4, r, r, 0));
+    E(a64_ldr_uoff(OBJ_SIZE, r, r, 0));
 }
 /* cl_mv_count = 1: the interpreter's write after a single-valued opcode.
  * Elided while the count is known to be 1 already: from one such write to
@@ -488,7 +512,7 @@ static void vs_spill(Gen *g, int keep)
 {
     int n = g->vs.nc - keep, i;
     if (n <= 0) return;
-    for (i = 0; i < n; i++) E(a64_str_post(4, g->vs.cr[i], R_TOP, 4));
+    for (i = 0; i < n; i++) E(a64_str_post(OBJ_SIZE, g->vs.cr[i], R_TOP, OBJ_SIZE));
     for (i = 0; i < keep; i++) g->vs.cr[i] = g->vs.cr[i + n];
     g->vs.nc = keep;
 }
@@ -531,7 +555,7 @@ static int vs_push(Gen *g)
 static void vs_push_reg(Gen *g, int src)
 {
     int r = vs_push(g);
-    if (r != src) E(a64_mov_reg(0, r, src));
+    if (r != src) E(a64_mov_reg(OBJ_SF, r, src));
 }
 
 /* Reload the cache of state IN from memory, where a flush left it. */
@@ -539,7 +563,7 @@ static void vs_reload(Gen *g, const VState *in)
 {
     int i;
     for (i = 0; i < in->nc; i++)
-        E(a64_ldur(4, in->cr[i], R_TOP, -4 * (in->nc - i)));
+        E(a64_ldur(OBJ_SIZE, in->cr[i], R_TOP, -OBJ_SIZE * (in->nc - i)));
     emit_drop(g, (uint32_t)in->nc);
     g->vs = *in;
 }
@@ -591,7 +615,7 @@ static void emit_slow_paths(Gen *g)
         a64_bind(&g->a, s.entry);
         for (k = 0; k < 3; k++) {
             switch (s.args[k].kind) {
-            case SA_REG:   E(a64_mov_reg(0, k, (int)s.args[k].val)); break;
+            case SA_REG:   E(a64_mov_reg(OBJ_SF, k, (int)s.args[k].val)); break;
             case SA_IMM:   a64_mov_imm(&g->a, 0, k, s.args[k].val); break;
             case SA_CONST: emit_load_const(g, k, s.args[k].val); break;
             default: break;
@@ -609,11 +633,23 @@ static void emit_slow_paths(Gen *g)
     g->vs.nc = 0;
 }
 
-/* Both W registers fixnums, else to the slow path. */
+/* Both registers fixnums (tag bit 0), else to the slow path. */
 static void emit_check_fixnums(Gen *g, int ra, int rb, A64Label slow)
 {
     E(a64_and_reg(0, 9, ra, rb));
     a64_tbz(&g->a, 9, 0, slow);
+}
+
+/* wRT = the header type of the object at xBASE.  The 64-bit header has the
+ * type in the low byte of its upper word, the bits above it clear. */
+static void emit_hdr_type(Gen *g, int rt, int base)
+{
+#ifdef CL_OBJ64
+    E(a64_ldr_uoff(4, rt, base, 4));
+#else
+    E(a64_ldr_uoff(4, rt, base, 0));
+    E(a64_lsr_imm(0, rt, rt, CL_HDR_TYPE_SHIFT));
+#endif
 }
 
 /* RA a heap object (low two bits clear) of header type TYPE, else to SLOW;
@@ -621,12 +657,11 @@ static void emit_check_fixnums(Gen *g, int ra, int rb, A64Label slow)
 static void emit_check_heap_type(Gen *g, int ra, uint32_t type, int base,
                                  A64Label if_nil, A64Label slow)
 {
-    a64_cbz(&g->a, 0, ra, if_nil);
+    a64_cbz(&g->a, OBJ_SF, ra, if_nil);
     E(a64_lsl_imm(0, 9, ra, 30));
     a64_cbnz(&g->a, 0, 9, slow);
     E(a64_add_uxtw(base, R_ARENA, ra, 0));
-    E(a64_ldr_uoff(4, 9, base, 0));
-    E(a64_lsr_imm(0, 9, 9, CL_HDR_TYPE_SHIFT));
+    emit_hdr_type(g, 9, base);
     if (type == 0) {
         a64_cbnz(&g->a, 0, 9, slow);
     } else {
@@ -654,7 +689,9 @@ static void emit_symbol_value(Gen *g, const CL_Bytecode *bc, uint32_t k, A64Labe
     a64_cbnz(&g->a, 0, 9, slow);
     emit_load_const(g, 12, k);
     E(a64_add_uxtw(12, R_ARENA, 12, 0));
-    E(a64_ldr_uoff(4, 0, 12, OFF_SYM_VALUE));
+    E(a64_ldr_uoff(OBJ_SIZE, 0, 12, OFF_SYM_VALUE));
+    /* The low word decides in the 64-bit layout too: no fixnum is even, and
+     * no other value has the unbound marker's low word. */
     E(a64_adds_imm(0, A64_ZR, 0, 0u - (uint32_t)CL_UNBOUND));   /* cmn w0, #10 */
     a64_bcond(&g->a, A64_EQ, slow);
 }
@@ -678,7 +715,7 @@ static void emit_binary_helper(Gen *g, const void *fn, int mv)
 static void emit_reload_top(Gen *g)
 {
     E(a64_ldr_uoff(4, 9, R_THR, OFF_VM_SP));
-    E(a64_add_uxtw(R_TOP, R_STK, 9, 2));
+    E(a64_add_uxtw(R_TOP, R_STK, 9, OBJ_SHIFT));
 }
 
 /* The NLX frame push (runtime_nlx.h): ALLOC(x0, set by the caller) reserves
@@ -706,7 +743,7 @@ static void emit_upval(Gen *g, int r, uint32_t n_locals, uint32_t idx)
     emit_load_local(g, 10, n_locals);
     E(a64_movz(0, r, 0, 0));
     emit_check_heap_type(g, 10, TYPE_CLOSURE, 12, done, done);
-    E(a64_ldr_uoff(4, r, 12, OFF_CL_UPVALS + 4 * idx));
+    E(a64_ldr_uoff(OBJ_SIZE, r, 12, OFF_CL_UPVALS + OBJ_BYTES(idx)));
     a64_bind(&g->a, done);
 }
 
@@ -1042,7 +1079,7 @@ static void emit_thr_ldst(Gen *g, int load, int size, int rt, uint32_t off)
  * function of constants[SYMREF_K].  The cache is flushed.  w0 = the value.
  *
  * The hit path, taken while the site's cell (one 64-bit word: gen | func <<
- * 32) holds the current cl_call_gen -- and, for OP_CALL, the function the
+ * 32; a function is a heap reference, 32 bits in either layout) holds the current cl_call_gen -- and, for OP_CALL, the function the
  * operand stack holds:
  *   - the callee's bytecode from func (through a closure), its native code
  *     (NULL once unhooked: a miss);
@@ -1077,16 +1114,15 @@ static void emit_direct_call(Gen *g, uint32_t n, int32_t symref_k)
     E(a64_lsr_imm(1, 10, 9, 32));                       /* w10 = func */
     if (symref_k < 0) {
         emit_peek(g, 11, n + 1);
-        E(a64_cmp_reg(0, 10, 11));
+        E(a64_cmp_reg(OBJ_SF, 10, 11));
         a64_bcond(&g->a, A64_NE, l_miss);
     }
     /* x12 = the callee's CL_Bytecode, x14 = its native code. */
     E(a64_add_uxtw(12, R_ARENA, 10, 0));
-    E(a64_ldr_uoff(4, 11, 12, 0));
-    E(a64_lsr_imm(0, 11, 11, CL_HDR_TYPE_SHIFT));
+    emit_hdr_type(g, 11, 12);
     E(a64_cmp_imm(0, 11, TYPE_CLOSURE));
     a64_bcond(&g->a, A64_NE, l_bc);
-    E(a64_ldr_uoff(4, 11, 12, OFF_CL_BYTECODE));
+    E(a64_ldr_uoff(OBJ_SIZE, 11, 12, OFF_CL_BYTECODE));
     E(a64_add_uxtw(12, R_ARENA, 11, 0));
     a64_bind(&g->a, l_bc);
     E(a64_ldr_uoff(8, 14, 12, OFF_BC_NATIVE));
@@ -1109,14 +1145,14 @@ static void emit_direct_call(Gen *g, uint32_t n, int32_t symref_k)
     E(a64_add_imm(0, 15, 15, 1));
     emit_thr_ldst(g, 0, 4, 15, OFF_VM_FP);
     /* The frame, as cl_jit_invoke fills it. */
-    E(a64_str_uoff(4, 10, 16, OFF_F_BYTECODE));
+    E(a64_str_uoff(OBJ_SIZE, 10, 16, OFF_F_BYTECODE));
     E(a64_ldr_uoff(8, 17, 12, OFF_BC_CODE));
     E(a64_str_uoff(8, 17, 16, OFF_F_CODE));
     E(a64_ldr_uoff(8, 17, 12, OFF_BC_CONSTANTS));
     E(a64_str_uoff(8, 17, 16, OFF_F_CONSTANTS));
     E(a64_str_uoff(4, A64_ZR, 16, OFF_FRAME_IP));
     E(a64_sub_reg(1, 17, R_TOP, R_STK));
-    E(a64_lsr_imm(1, 17, 17, 2));
+    E(a64_lsr_imm(1, 17, 17, OBJ_SHIFT));
     E(a64_sub_imm(0, 17, 17, n));
     E(a64_str_uoff(4, 17, 16, OFF_F_BP));
     E(a64_ldr_uoff(2, 17, 12, OFF_BC_NLOCALS));
@@ -1128,9 +1164,9 @@ static void emit_direct_call(Gen *g, uint32_t n, int32_t symref_k)
     E(a64_str_uoff(1, A64_ZR, 16, OFF_F_FSLOT));
     /* entry(thr, bp, nargs, func, frame) */
     E(a64_mov_reg(1, 0, R_THR));
-    emit_sub_x(g, 1, R_TOP, 4 * n);
+    emit_sub_x(g, 1, R_TOP, OBJ_BYTES(n));
     E(a64_movz(0, 2, n, 0));
-    E(a64_mov_reg(0, 3, 10));
+    E(a64_mov_reg(OBJ_SF, 3, 10));
     E(a64_mov_reg(1, 4, 16));
     E(a64_blr(14));
     emit_thr_ldst(g, 1, 4, 9, OFF_TAIL_PENDING);
@@ -1268,8 +1304,8 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
              * w2 and w3 are still the entry's nargs and function. */
             E(a64_mov_reg(0, 0, 2));
             E(a64_mov_reg(1, 1, R_BP));
-            E(a64_mov_reg(0, 2, 3));
-            emit_add_x(g, R_TOP, R_BP, 4 * (n_locals + 1));
+            E(a64_mov_reg(OBJ_SF, 2, 3));
+            emit_add_x(g, R_TOP, R_BP, OBJ_BYTES(n_locals + 1));
             emit_call(g, (const void *)&cl_jit_vmstack_ll_prologue);
         } else {
             /* An optional not passed is NIL (the caller checked the count
@@ -1284,7 +1320,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
             for (i = n_pos; i < n_locals; i++)
                 emit_store_local(g, A64_ZR, i);        /* NIL == 0 */
             emit_store_local(g, 3, n_locals);          /* func */
-            emit_add_x(g, R_TOP, R_BP, 4 * (n_locals + 1));
+            emit_add_x(g, R_TOP, R_BP, OBJ_BYTES(n_locals + 1));
         }
         a64_bind(&g->a, l_body);
         g->ip_valid = 0;        /* the self tail call branches here */
@@ -1409,7 +1445,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 /* The interpreter returns NIL from an empty operand stack. */
                 if (d.cur > 0) {
                     int r = vs_reg(g, 1, 0);
-                    if (r != 0) E(a64_mov_reg(0, 0, r));
+                    if (r != 0) E(a64_mov_reg(OBJ_SF, 0, r));
                     depth_add(&d, -1);
                 } else {
                     E(a64_movz(0, 0, 0, 0));
@@ -1420,8 +1456,8 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 break;
 
             /* Arithmetic and the numeric comparisons: fixnums inline (a
-             * tagged fixnum is 2n+1, so a 32-bit overflow is exactly a
-             * result outside the fixnum range, and tagged order is numeric
+             * tagged fixnum is 2n+1, so an overflow of the object word is
+             * exactly a result outside the fixnum range, and tagged order is numeric
              * order), anything else -- or an overflow -- to the helper, the
              * interpreter's slow path. */
             case OP_ADD: case OP_SUB: case OP_MUL:
@@ -1447,29 +1483,40 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 emit_check_fixnums(g, ra, rb, slow);
                 switch (op) {
                 case OP_ADD:        /* (2a+1) + (2b+1) - 1 */
-                    E(a64_sub_imm(0, 9, rb, 1));
-                    E(a64_adds_reg(0, 0, ra, 9));
+                    E(a64_sub_imm(OBJ_SF, 9, rb, 1));
+                    E(a64_adds_reg(OBJ_SF, 0, ra, 9));
                     a64_bcond(&g->a, A64_VS, slow);
                     break;
                 case OP_SUB:        /* (2a+1) - (2b+1) + 1 */
-                    E(a64_subs_reg(0, 0, ra, rb));
+                    E(a64_subs_reg(OBJ_SF, 0, ra, rb));
                     a64_bcond(&g->a, A64_VS, slow);
-                    E(a64_add_imm(0, 0, 0, 1));
+                    E(a64_add_imm(OBJ_SF, 0, 0, 1));
                     break;
-                case OP_MUL:        /* a * 2b in 64 bits, + 1 if it fits 32 */
+                case OP_MUL:        /* a * 2b in twice the word, + 1 if it fits one */
+#ifdef CL_OBJ64
+                    E(a64_asr_imm(1, 9, ra, 1));
+                    E(a64_sub_imm(1, 12, rb, 1));
+                    E(a64_mul(1, 0, 9, 12));
+                    E(a64_smulh(12, 9, 12));
+                    E(a64_asr_imm(1, 9, 0, 63));
+                    E(a64_cmp_reg(1, 12, 9));    /* high = low's sign */
+                    a64_bcond(&g->a, A64_NE, slow);
+                    E(a64_add_imm(1, 0, 0, 1));
+#else
                     E(a64_asr_imm(0, 9, ra, 1));
                     E(a64_sub_imm(0, 12, rb, 1));
                     E(a64_smull(0, 9, 12));
                     E(a64_cmp_sxtw(0, 0));
                     a64_bcond(&g->a, A64_NE, slow);
                     E(a64_add_imm(0, 0, 0, 1));
+#endif
                     break;
                 default: {
                     A64Cond c = op == OP_LT ? A64_LT : op == OP_GT ? A64_GT :
                                 op == OP_LE ? A64_LE : op == OP_GE ? A64_GE : A64_EQ;
-                    E(a64_cmp_reg(0, ra, rb));
+                    E(a64_cmp_reg(OBJ_SF, ra, rb));
                     emit_load_t(g, 0);
-                    E(a64_csel(0, 0, 0, A64_ZR, c));
+                    E(a64_csel(OBJ_SF, 0, 0, A64_ZR, c));
                     break;
                 }
                 }
@@ -1513,18 +1560,18 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                     ra = vs_reg(g, 2, 10);
                     rb = vs_reg(g, 1, 11);
                     vs_pop(g, 2);
-                    E(a64_cmp_reg(0, ra, rb));
+                    E(a64_cmp_reg(OBJ_SF, ra, rb));
                 } else {
                     int ra;
                     depth_need(&d, 1);
                     ra = vs_reg(g, 1, 10);
                     vs_pop(g, 1);
-                    E(a64_cmp_imm(0, ra, 0));
+                    E(a64_cmp_imm(OBJ_SF, ra, 0));
                 }
                 /* The flags survive the loads of T. */
                 r = vs_push(g);
                 emit_load_t(g, r);
-                E(a64_csel(0, r, r, A64_ZR, A64_EQ));
+                E(a64_csel(OBJ_SF, r, r, A64_ZR, A64_EQ));
                 emit_mv1(g);
                 break;
             }
@@ -1542,9 +1589,9 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                               sa_reg(ra), sa_none(), sa_none());
                 if (sl == NULL) break;
                 slow = sl->entry; join = sl->join;
-                E(a64_mov_reg(0, 0, ra));
+                E(a64_mov_reg(OBJ_SF, 0, ra));
                 emit_check_heap_type(g, ra, TYPE_CONS, 12, join, slow);
-                E(a64_ldr_uoff(4, 0, 12, op == OP_CAR ? OFF_CAR : OFF_CDR));
+                E(a64_ldr_uoff(OBJ_SIZE, 0, 12, op == OP_CAR ? OFF_CAR : OFF_CDR));
                 a64_bind(&g->a, join);
                 vs_pop(g, 1);
                 vs_push_reg(g, 0);
@@ -1553,7 +1600,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
             }
             case OP_CONS:
                 depth_need(&d, 2);
-                emit_sub_x(g, 0, R_TOP, 8);
+                emit_sub_x(g, 0, R_TOP, OBJ_BYTES(2));
                 emit_call(g, (const void *)&cl_jit_vmstack_cons);
                 emit_drop(g, 2);
                 emit_push(g, 0);
@@ -1563,7 +1610,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
             case OP_LIST: {
                 uint32_t n = o[0];
                 depth_need(&d, (int32_t)n);
-                emit_sub_x(g, 0, R_TOP, 4 * n);
+                emit_sub_x(g, 0, R_TOP, OBJ_BYTES(n));
                 E(a64_movz(0, 1, n, 0));
                 emit_call(g, (const void *)&cl_jit_vmstack_list);
                 emit_drop(g, n);
@@ -1605,7 +1652,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                     a64_cbnz(&g->a, 0, 9, sl->entry);
                     emit_load_const(g, 12, k);
                     E(a64_add_uxtw(12, R_ARENA, 12, 0));
-                    E(a64_str_uoff(4, rv, 12, OFF_SYM_VALUE));
+                    E(a64_str_uoff(OBJ_SIZE, rv, 12, OFF_SYM_VALUE));
                 }
                 a64_bind(&g->a, sl->join);
                 break;
@@ -1639,7 +1686,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                               sa_reg(ra), sa_imm(idx), sa_none());
                 if (sl == NULL) break;
                 emit_check_struct(g, ra, idx, sl->entry);
-                E(a64_ldr_uoff(4, 0, 12, OFF_ST_SLOTS + 4 * idx));
+                E(a64_ldr_uoff(OBJ_SIZE, 0, 12, OFF_ST_SLOTS + OBJ_BYTES(idx)));
                 a64_bind(&g->a, sl->join);
                 vs_pop(g, 1);
                 vs_push_reg(g, 0);
@@ -1668,8 +1715,8 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 a64_bcond(&g->a, A64_LS, l_st);
                 E(a64_dmb_ish());
                 a64_bind(&g->a, l_st);
-                E(a64_str_uoff(4, rv, 12, OFF_ST_SLOTS + 4 * idx));
-                E(a64_mov_reg(0, 0, rv));
+                E(a64_str_uoff(OBJ_SIZE, rv, 12, OFF_ST_SLOTS + OBJ_BYTES(idx)));
+                E(a64_mov_reg(OBJ_SF, 0, rv));
                 a64_bind(&g->a, sl->join);
                 vs_pop(g, 2);
                 vs_push_reg(g, 0);
@@ -1707,14 +1754,14 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 break;
             case OP_PUSH_LOCAL:
                 depth_need(&d, 1);
-                emit_sub_x(g, 0, R_TOP, 4);
-                emit_add_x(g, 1, R_BP, 4u * o[0]);
+                emit_sub_x(g, 0, R_TOP, OBJ_BYTES(1));
+                emit_add_x(g, 1, R_BP, OBJ_BYTES(o[0]));
                 emit_call(g, (const void *)&cl_jit_vmstack_push_local);
                 emit_poke(g, 0, 1);
                 emit_mv1(g);
                 break;
             case OP_POP_LOCAL:
-                emit_add_x(g, 0, R_BP, 4u * o[0]);
+                emit_add_x(g, 0, R_BP, OBJ_BYTES(o[0]));
                 emit_call(g, (const void *)&cl_jit_runtime_pop_local);
                 emit_push(g, 0);
                 depth_add(&d, 1);
@@ -1785,13 +1832,13 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                         emit_peek(g, 0, n + 1);
                     }
                     /* The callee is held across a non-allocating guard. */
-                    E(a64_mov_reg(0, R_KEEP, 0));
+                    E(a64_mov_reg(OBJ_SF, R_KEEP, 0));
                     emit_load_local(g, 1, n_locals);
                     emit_call(g, (const void *)&cl_jit_vmstack_is_self);
                     a64_cbz(&g->a, 0, 0, l_not);
-                    emit_sub_x(g, 10, R_TOP, 4 * n);
+                    emit_sub_x(g, 10, R_TOP, OBJ_BYTES(n));
                     for (i = 0; i < n; i++) {
-                        E(a64_ldr_uoff(4, 9, 10, 4 * i));
+                        E(a64_ldr_uoff(OBJ_SIZE, 9, 10, OBJ_BYTES(i)));
                         emit_store_local(g, 9, i);
                     }
                     emit_store_local(g, R_KEEP, n_locals);
@@ -1802,7 +1849,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                         E(a64_movz(0, R_NARGS, n, 0));
                         E(a64_str_uoff(2, R_NARGS, R_FRAME, OFF_F_NARGS));
                     }
-                    emit_add_x(g, R_TOP, R_BP, 4 * (n_locals + 1));
+                    emit_add_x(g, R_TOP, R_BP, OBJ_BYTES(n_locals + 1));
                     emit_loop_poll(g);
                     a64_b(&g->a, l_body);
                     a64_bind(&g->a, l_not);
@@ -1845,8 +1892,8 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 vs_pop(g, 1);
                 vs_flush(g);
                 depth_edge(&d, t, insn);
-                if (op == OP_JNIL) a64_cbz(&g->a, 0, ra, ip_lab[t]);
-                else a64_cbnz(&g->a, 0, ra, ip_lab[t]);
+                if (op == OP_JNIL) a64_cbz(&g->a, OBJ_SF, ra, ip_lab[t]);
+                else a64_cbnz(&g->a, OBJ_SF, ra, ip_lab[t]);
                 break;
             }
             case OP_LOAD_JNIL: {
@@ -1854,7 +1901,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 vs_flush(g);
                 emit_load_local(g, 10, o[0]);
                 depth_edge(&d, t, insn);
-                a64_cbz(&g->a, 0, 10, ip_lab[t]);
+                a64_cbz(&g->a, OBJ_SF, 10, ip_lab[t]);
                 break;
             }
             case OP_EQ_JNIL: {
@@ -1867,7 +1914,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 vs_flush(g);
                 emit_mv1(g);
                 depth_edge(&d, t, insn);
-                E(a64_cmp_reg(0, ra, rb));
+                E(a64_cmp_reg(OBJ_SF, ra, rb));
                 a64_bcond(&g->a, A64_NE, ip_lab[t]);
                 break;
             }
@@ -1884,7 +1931,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                     vs_flush(g);
                     emit_mv1(g);
                     depth_edge(&d, t, insn);
-                    a64_cbz(&g->a, 0, 0, ip_lab[t]);
+                    a64_cbz(&g->a, OBJ_SF, 0, ip_lab[t]);
                 } else {
                     int ra;
                     depth_add(&d, -1);
@@ -1893,7 +1940,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                     vs_flush(g);
                     emit_mv1(g);
                     depth_edge(&d, t, insn);
-                    E(a64_cmp_reg(0, ra, 0));
+                    E(a64_cmp_reg(OBJ_SF, ra, 0));
                     a64_bcond(&g->a, A64_NE, ip_lab[t]);
                 }
                 break;
@@ -1919,7 +1966,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                     A64Cond c = cmp == CL_CMP_BR_LT ? A64_LT : cmp == CL_CMP_BR_GT ? A64_GT :
                                 cmp == CL_CMP_BR_LE ? A64_LE : cmp == CL_CMP_BR_GE ? A64_GE : A64_EQ;
                     emit_check_fixnums(g, ra, rb, sl->entry);
-                    E(a64_cmp_reg(0, ra, rb));
+                    E(a64_cmp_reg(OBJ_SF, ra, rb));
                     E(a64_cset(0, 0, c));
                 }
                 a64_bind(&g->a, sl->join);
@@ -2072,7 +2119,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
             case OP_RESTART_PUSH:
                 depth_need(&d, 5);
                 emit_const_addr(g, 0, read_u16_be(o));
-                emit_sub_x(g, 1, R_TOP, 20);
+                emit_sub_x(g, 1, R_TOP, OBJ_BYTES(5));
                 emit_call(g, (const void *)&cl_jit_vmstack_restart_push);
                 emit_drop(g, 5);
                 depth_add(&d, -5);
@@ -2122,7 +2169,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 ra = vs_reg(g, 1, 10);
                 E(a64_add_uxtw(12, R_ARENA, ra, 0));
                 vs_pop(g, 1);
-                E(a64_ldr_uoff(4, vs_push(g), 12, OFF_CELL_VALUE));
+                E(a64_ldr_uoff(OBJ_SIZE, vs_push(g), 12, OFF_CELL_VALUE));
                 break;
             }
             case OP_CELL_SET_LOCAL: {
@@ -2131,7 +2178,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 rv = vs_reg(g, 1, 11);
                 emit_load_local(g, 10, o[0]);
                 E(a64_add_uxtw(12, R_ARENA, 10, 0));
-                E(a64_str_uoff(4, rv, 12, OFF_CELL_VALUE));
+                E(a64_str_uoff(OBJ_SIZE, rv, 12, OFF_CELL_VALUE));
                 break;
             }
             case OP_CELL_SET_UPVAL:
@@ -2162,7 +2209,7 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
                 depth_add(&d, (int32_t)nu);
                 emit_const_addr(g, 0, ki);
                 E(a64_movz(0, 1, nu, 0));
-                emit_sub_x(g, 2, R_TOP, 4 * nu);
+                emit_sub_x(g, 2, R_TOP, OBJ_BYTES(nu));
                 emit_call(g, (const void *)&cl_jit_vmstack_make_closure);
                 emit_drop(g, nu);
                 emit_push(g, 0);
@@ -2185,9 +2232,9 @@ static uint8_t *walk(const CL_Bytecode *bc, uint32_t *len_out,
         /* The overflow check: bp + locals + func slot + deepest operand
          * stack must fit the VM stack (the interpreter's push check). */
         a64_bind(&g->a, l_check);
-        emit_add_x(g, 9, R_BP, 4 * (n_locals + 1 + (uint32_t)d.max));
+        emit_add_x(g, 9, R_BP, OBJ_BYTES(n_locals + 1 + (uint32_t)d.max));
         E(a64_ldr_uoff(4, 10, R_THR, OFF_VM_STACK_SIZE));
-        E(a64_add_uxtw(10, R_STK, 10, 2));
+        E(a64_add_uxtw(10, R_STK, 10, OBJ_SHIFT));
         E(a64_cmp_reg(1, 9, 10));
         a64_bcond(&g->a, A64_HI, l_overflow);
         a64_b(&g->a, l_back);
@@ -2541,6 +2588,12 @@ static void disasm_word(uint32_t w, uint32_t off, char *out, size_t n)
     else if ((w & 0xFFE0FC00u) == 0x9B207C00u)
         snprintf(out, n, "smull %s, %s, %s", rn(a, 1, rd, 0), rn(b, 0, r1, 0),
                  rn(c, 0, r2, 0));
+    else if ((w & 0x7FE0FC00u) == 0x1B007C00u)
+        snprintf(out, n, "mul %s, %s, %s", rn(a, sf, rd, 0), rn(b, sf, r1, 0),
+                 rn(c, sf, r2, 0));
+    else if ((w & 0xFFE0FC00u) == 0x9B407C00u)
+        snprintf(out, n, "smulh %s, %s, %s", rn(a, 1, rd, 0), rn(b, 1, r1, 0),
+                 rn(c, 1, r2, 0));
     else if ((w & 0xFFE0FC1Fu) == 0xEB20C01Fu)
         snprintf(out, n, "cmp %s, %s, sxtw", rn(a, 1, r1, 1), rn(b, 0, r2, 0));
     else if ((w & 0x7F800000u) == 0x13000000u && ((w >> 10) & 63u) == (sf ? 63u : 31u))

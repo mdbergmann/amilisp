@@ -7,16 +7,24 @@
 
 AMILISP="${1:-build/host/amilisp}"
 
-out=$("$AMILISP" --no-userinit --non-interactive --heap 24M \
-      --load tests/amiga/int-edges.lisp \
-      --eval '(format t "~&IE ~S~%" (int-edges:ie-run))' </dev/null 2>&1)
+passed=0; failed=0
+run() {   # description, further options
+    desc="$1"; shift
+    out=$("$AMILISP" "$@" --no-userinit --non-interactive --heap 24M \
+          --load tests/amiga/int-edges.lisp \
+          --eval '(format t "~&IE ~S~%" (int-edges:ie-run))' </dev/null 2>&1)
+    if printf '%s\n' "$out" | grep -q '^IE NIL$'; then
+        echo "  ok  every operator matches, $desc"; passed=$((passed + 1))
+    else
+        echo "  FAIL  $desc (operator got expected):"
+        printf '%s\n' "$out" | tail -20
+        failed=$((failed + 1))
+    fi
+}
+run "interpreted" --no-jit
+# Every function native at definition, where the build has a JIT.
+AMILISP_JIT_HOT=0; export AMILISP_JIT_HOT
+run "native"
 
-if printf '%s\n' "$out" | grep -q '^IE NIL$'; then
-    echo "  ok  every operator matches"
-    echo "1 passed, 0 failed, 1 total"
-    exit 0
-fi
-echo "  FAIL  (operator got expected):"
-printf '%s\n' "$out" | tail -20
-echo "0 passed, 1 failed, 1 total"
-exit 1
+echo "$passed passed, $failed failed, $((passed + failed)) total"
+[ "$failed" -eq 0 ]

@@ -7,6 +7,54 @@ command, and results, so later runs can be compared like-for-like.
 Related: [specs/performance.md](../specs/performance.md) is the optimization
 *plan*; this file is the *measured results* log.
 
+## 2027-01-01 — 64-bit object word with the arm64 JIT: integers past 2^30 5-10x faster, the rest about even
+
+**Context**: step 3 of [specs/obj64.md](../specs/obj64.md). One tree (branch
+`obj64`, on top of `7693bc07`) built twice, `make host` and `make host
+OBJ64=1`.
+
+**Environment**: Apple M3 Ultra, arm64 JIT on, `--heap 64M`; four interleaved
+rounds, one process per suite and round, the minimum per row. The totals are
+sums over the rows.
+
+| suite | 32-bit ms | 64-bit ms | ratio |
+| --- | ---: | ---: | ---: |
+| `bench-opt`, bytecode | 886 | 863 | 0.97 |
+| `bench-opt`, native (`AMILISP_JIT_HOT=0`, its `%jit-set-active nil` removed) | 231 | 240 | 1.04 |
+| `bench-general` | 1405 | 1443 | 1.03 |
+
+Every `bench-general` value agrees between the layouts. Its rows furthest from
+1: `hash-fixnum` 27 -> 23 ms; `alloc-churn` 53 -> 62, `matmul` 20 -> 23. In
+native `bench-opt`, `alloc.cons-churn` 5 -> 7 ms and `alloc.mixed-churn`
+39 -> 43 (the clock there has 1 ms steps). Rows that allocate pay for the wider
+words; plain fixnum loops and calls do not change.
+
+Integers past 2^30, bignums in the 32-bit layout and fixnums in the 64-bit one
+(ad-hoc loops, two rounds):
+
+| loop | 32-bit ms | 64-bit ms |
+| --- | ---: | ---: |
+| sum from 2^40, 6M additions | 105 | 11 |
+| linear congruential generator, modulus 2^31, 2M steps | 167 | 19 |
+| FNV-1a over a 43-character string, 30k times | 201 | 39 |
+
+**sento**: `trunk/sento-bench-matrix.lisp` with `:duration 2` and
+`:num-iterations 3` instead of 5 and 6, so not comparable with the matrix
+entries below; speed 3, `--heap 192M`, warm caches, three interleaved pairs.
+Mean of the three AVERAGE figures, messages per second:
+
+| cell | 32-bit | 64-bit | 64 vs 32 |
+| --- | ---: | ---: | ---: |
+| pinned/tell | 356,864 | 329,921 | -7.5% (runs spread 291k-425k and 301k-355k) |
+| pinned/ask-s | 129,778 | 137,471 | +5.9% |
+| pinned/ask | 122,370 | 120,881 | -1.2% |
+| shared/tell | 335,011 | 329,497 | -1.6% |
+| shared/ask-s | 116,578 | 120,086 | +3.0% |
+| shared/ask | 92,522 | 92,808 | +0.3% |
+
+pinned/tell varies too much between runs to call; it needs the full protocol
+before step 4 decides on the default.
+
 ## 2026-11-02 — General workloads: amilisp vs Clozure CL 1.14, and four library-level gaps closed
 
 **Context**: the first comparison against CCL, on the same

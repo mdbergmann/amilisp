@@ -135,8 +135,8 @@ extern const char cl_version_build[];   /* see CL_VERSION_STRING_BUILD */
  * 32-bit arena offset in both layouts.  CL_OBJ64 is for 64-bit hosts only;
  * without it CL_Fix is int32_t and costs the 68020 nothing. */
 #ifdef CL_OBJ64
-#if defined(JIT_M68K) || defined(JIT_A64)
-#error "CL_OBJ64 has no JIT backend yet (specs/obj64.md, step 3)"
+#ifdef JIT_M68K
+#error "CL_OBJ64 is for 64-bit hosts: the m68k JIT has 32-bit object words"
 #endif
 typedef uint64_t CL_Obj;
 typedef int64_t  CL_Fix;

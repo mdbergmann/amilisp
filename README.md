@@ -169,7 +169,7 @@ make test-extra    # Heavyweight trunk integration scripts
 make test-gc-stress  # Test suite with a compacting GC on every allocation
 make test-memleak  # Off-heap allocation tracer: assert nothing leaks at exit
 make host GC=immix # The Immix-style collector instead (build/host-immix/); same gates with GC=immix
-make host OBJ64=1  # 63-bit fixnums on a 64-bit host (build/host-obj64/, no JIT yet); same gates with OBJ64=1
+make host OBJ64=1  # 63-bit fixnums on a 64-bit host (build/host-obj64/); same gates with OBJ64=1
 make fasl          # Regenerate the bundled lib/boot.fasl and lib/clos.fasl
 make image         # Save + verify a bare-boot amilisp.img (build/host/image/) for `make install`
 make guide         # Build the AmigaGuide documentation into build/guide/

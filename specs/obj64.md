@@ -1,6 +1,6 @@
 # 64-bit object word (`OBJ64=1`)
 
-Status: steps 1 and 2 in the tree; steps 3 and 4 open.
+Status: steps 1 to 3 in the tree; step 4 open.
 
 ## Goal
 
@@ -45,6 +45,23 @@ up to 8 bytes more.
 - An explicit `(uint32_t)CL_FIXNUM_VAL(obj)` only where truncation modulo
   2^32 is meant, such as an FFI poke. It silences the compiler.
 
+## The arm64 JIT
+
+`jit_a64.c` is one source for both layouts. `OBJ_SIZE`, `OBJ_SHIFT` and
+`OBJ_SF` (the instruction width) describe the object word; an instruction that
+touches a `CL_Obj` uses them, one on a 32-bit field (`sp`, `mv_count`, the
+frame's `ip`) does not. Three places differ beyond the width:
+
+- `*` takes the 128-bit product (`mul` + `smulh`) and goes to the helper unless
+  the high word is the sign of the low one.
+- The header type is read as the upper half of the 64-bit header.
+- The short `ldur` form reaches 32 operand-stack slots instead of 64; longer
+  offsets go through x17, as before.
+
+A heap reference stays a zero-extended 32-bit offset, so the address of an
+object, a direct call's cell (generation and callee in one 64-bit word) and the
+unbound test are the same code in both.
+
 ## FASLs and images
 
 - The FASL wire format does not change. An integer in the 31-bit range keeps
@@ -59,12 +76,15 @@ up to 8 bytes more.
 
 1. **Preparation.** `CL_Fix`, `CL_FIXNUM_INT32`, `sizeof(CL_Obj)` for
    hard-coded word sizes. No behavior change.
-2. **Interpreter.** `make host OBJ64=1` in `build/host-obj64`, JIT off. Takes
+2. **Interpreter.** `make host OBJ64=1` in `build/host-obj64`. Takes
    every gate: `make test OBJ64=1`, `make test-gc-stress OBJ64=1`,
    `make test-memleak OBJ64=1`, and `GC=immix` with it.
    Tests for the layout: `tests/test_int_edges.sh` (arithmetic around 2^30,
    2^32, 2^62 and 2^64, also in the Amiga suite) and `tests/test_obj64.sh`.
-3. **arm64 JIT** (`jit_a64.c`), then bench-opt and sento against the default.
+3. **arm64 JIT** (`jit_a64.c`), then bench-opt and sento against the default:
+   `docs/benchmarks.md`, 2027-01-01. `make test-jit-eager OBJ64=1` joins the
+   gates; `tests/test_jit_a64_walk.sh` has the layout's own checks (P2-WIDE-MUL
+   to P2-MANY-CONSTANTS).
 4. **Default on 64-bit hosts**, if the numbers hold up.
 
 From step 2 on, the host suites and gc-stress run in both layouts. The 32-bit

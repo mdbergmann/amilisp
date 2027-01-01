@@ -73,6 +73,16 @@ case "$backend" in
     exit $? ;;
 esac
 
+# Results at the fixnum limits depend on the object word (specs/obj64.md):
+# 2^30 in the default layout, 2^62 with OBJ64=1.
+case $("$AMILISP" --no-userinit --non-interactive \
+    --eval '(format t "BITS ~A~%" (integer-length most-positive-fixnum))' </dev/null 2>&1) in
+*"BITS 62"*) LIM=4611686018427387904; LIM_1=4611686018427387903; LIM1=4611686018427387905
+             LIM_2=4611686018427387902; LIM2=4611686018427387906; DEEP=9223372036854775810 ;;
+*)           LIM=1073741824; LIM_1=1073741823; LIM1=1073741825
+             LIM_2=1073741822; LIM2=1073741826; DEEP=2147483650 ;;
+esac
+
 # 32M: four threads consing at once exhaust the 4M default heap, and a
 # thread that does dies (MP:*THREAD-DEATH-HOOKS*) instead of signalling.
 run() {
@@ -277,6 +287,65 @@ cat > "$WORK/walk.lisp" <<'EOF'
 (chk "P2-MIN-1" (p2-arith (p2-k) most-negative-fixnum -1))
 (chk "P2-SQ" (p2-arith (p2-k) 46341 46341))
 (chk "P2-SQ-FITS" (p2-arith (p2-k) 23170 -23170))
+;; Around the word boundaries of both layouts.  2^32 * 2^32 has a zero low
+;; word, 2^31 * -2^31 is the smallest 63-bit fixnum and 2^31 * 2^31 one past
+;; the largest.
+(chk "P2-WIDE-MUL"
+     (mapcar (lambda (p) (* (nth 5 (p2-arith (p2-k) (car p) (cdr p))) 1))
+             (list (cons (expt 2 32) (expt 2 32)) (cons (expt 2 31) (- (expt 2 31)))
+                   (cons (expt 2 31) (expt 2 31)) (cons (- (expt 2 31)) (- (expt 2 31)))
+                   (cons 3037000500 3037000500) (cons most-negative-fixnum 0)
+                   (cons 2147483647 2147483649))))
+;; Words that agree in their low 32 bits differ: EQ, comparisons, branches.
+;; (A wide integer is a fixnum or a bignum; never EQ to the small one.)
+(chk "P2-LOW32"
+     (let ((w (+ (expt 2 32) 5)))
+       (setq *p2-var* w)
+       (list (nth 1 (p2-eqnot w 5)) (p2-geq 5) (p2-br w 5) (p2-br 5 w)
+             (p2-cmp nil w 5) (p2-gread) (car (p2-car nil (list w)))
+             (p2s-c (let ((s (make-p2s))) (p2-st nil s w) s)))))
+;; The same for a NIL test: an integer whose low half is zero is true.
+(defun p2-truth (x) (list (if x :t :nil) (not x) (let ((y x)) (if y 1 0))))
+(chk "P2-TRUTH" (list (p2-truth (expt 2 32)) (p2-truth (expt 2 40)) (p2-truth nil)))
+;; An index past 32 bits is refused by the helpers, never wrapped.
+(defun p2-aset (v i x) (setf (aref v i) x))
+(defun p2-nth-value (i) (nth-value i (w-mv)))
+(chk "P2-WRAP"
+     (let ((v (vector 1 2 3)) (b (make-array 3 :element-type 'bit :initial-element 0))
+           (w (+ (expt 2 32) 1)))
+       (list (native-p #'p2-aset) (native-p #'p2-nth-value)
+             (handler-case (p2-aset v w :bad) (error () :range))
+             (handler-case (p2-aset b 1 w) (error () :bit))
+             ;; A bignum there (the default layout) is a type error.
+             (handler-case (p2-nth-value w) (error () nil)) (p2-nth-value 1) v b)))
+;; Offsets past the short forms: 40 arguments on the operand stack, called
+;; often enough to take the direct-call hit path, and constants past the
+;; 4095th (fewer under AMILISP_GC_STRESS, whose compile would take minutes).
+(defun p2-last (&rest r) (list (length r) (first r) (car (last r))))
+(defun p2-many (f x)
+  (let ((r (funcall f x 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+                    21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 x)))
+    r))
+;; A wrong offset to the function under the arguments is only a miss: count.
+(defun p2-rest (&rest r) r)             ; calls nothing: no misses of its own
+(defun p2-misses (n f x)
+  (ext:gc)            ; empties the cells: a live one keeps its first callee
+  (let ((before (getf (amilisp::%jit-direct-call-stats) :misses)))
+    (dotimes (i n) (p2-many f x))
+    (- (getf (amilisp::%jit-direct-call-stats) :misses) before)))
+(chk "P2-MANY-ARGS"
+     (let ((f #'p2-last) (x (p2-k)))
+       (append (p2-many f x)
+               ;; Each collection empties the cells, so not under stress.
+               (list (or (not (null (ext:getenv "AMILISP_GC_STRESS")))
+                         (< (p2-misses 1000 #'p2-rest x) 500))))))
+(chk "P2-MANY-CONSTANTS"
+     (let* ((n (if (ext:getenv "AMILISP_GC_STRESS") 40 4200))
+            (f (compile nil `(lambda ()
+                               (let ((s 0))
+                                 ,@(loop for i below n collect `(setq s '(,i)))
+                                 s)))))
+       (list (native-p f) (equal (funcall f) (list (1- n))))))
 (chk "P2-RATIO-FLOAT" (p2-arith (p2-k) 1/2 0.5))
 (chk "P2-ARITH-TE" (handler-case (p2-arith (p2-k) 'a 1) (type-error () :te)))
 (chk "P2-ARITH-TE2" (handler-case (p2-arith (p2-k) 1 "s") (type-error () :te)))
@@ -334,7 +403,7 @@ out=$(run "$WORK/walk.lisp")
 check_contains "the script ran to the end" "DONE" "$out"
 check_contains "the phase-1 shapes compile" \
     "NATIVE (T T T T T T T T T T T T T T T T T)" "$out"
-check_contains "arithmetic: fixnum, bignum overflow, ratio, float" "ADD (3 1073741824 5/6 3.5)" "$out"
+check_contains "arithmetic: fixnum, bignum overflow, ratio, float" "ADD (3 $LIM 5/6 3.5)" "$out"
 check_contains "a counting loop" "SUM 4999950000" "$out"
 check_contains "a recursive bignum product" "FACT 15511210043330985984000000" "$out"
 check_contains "list, cons, car, cdr, eq, not" "LISTS (1 NIL 3 (1) 3 (NIL) T T)" "$out"
@@ -368,11 +437,17 @@ check_contains "native code on four threads" "THREADS T" "$out"
 check_contains "the phase-2 shapes compile" \
     "P2-NATIVE (T T T T T T T T T T T T T T T T T T)" "$out"
 check_contains "fixnum + - *" 'P2-FIX (("k") 7 ("k") -1 ("k") 12 ("k"))' "$out"
-check_contains "+ overflows at the top" 'P2-MAX (("k") 1073741824 ("k") 1073741822 ("k") 1073741823 ("k"))' "$out"
-check_contains "- overflows at the bottom, * reaches it" 'P2-MIN (("k") -1073741823 ("k") -1073741825 ("k") -1073741824 ("k"))' "$out"
-check_contains "* of the minimum by -1 overflows" 'P2-MIN-1 (("k") -1073741825 ("k") -1073741823 ("k") 1073741824 ("k"))' "$out"
+check_contains "+ overflows at the top" "P2-MAX ((\"k\") $LIM (\"k\") $LIM_2 (\"k\") $LIM_1 (\"k\"))" "$out"
+check_contains "- overflows at the bottom, * reaches it" "P2-MIN ((\"k\") -$LIM_1 (\"k\") -$LIM1 (\"k\") -$LIM (\"k\"))" "$out"
+check_contains "* of the minimum by -1 overflows" "P2-MIN-1 ((\"k\") -$LIM1 (\"k\") -$LIM_1 (\"k\") $LIM (\"k\"))" "$out"
 check_contains "a square past the fixnum range" 'P2-SQ (("k") 92682 ("k") 0 ("k") 2147488281 ("k"))' "$out"
 check_contains "a negative product inside it" 'P2-SQ-FITS (("k") 0 ("k") 46340 ("k") -536848900 ("k"))' "$out"
+check_contains "products around 2^62 and 2^64" "P2-WIDE-MUL (18446744073709551616 -4611686018427387904 4611686018427387904 4611686018427387904 9223372037000250000 0 4611686018427387903)" "$out"
+check_contains "values that share their low 32 bits" "P2-LOW32 (NIL :NE 101010 101 (NIL NIL NIL T NIL NIL NIL T NIL NIL) 4294967301 NIL 4294967301)" "$out"
+check_contains "an integer with a zero low half is true" "P2-TRUTH ((:T NIL 1) (:T NIL 1) (:NIL T 0))" "$out"
+check_contains "an index past 32 bits does not wrap" "P2-WRAP (T T :RANGE :BIT NIL 2 #(1 2 3) #*000)" "$out"
+check_contains "40 arguments through a direct call" 'P2-MANY-ARGS (40 ("k") ("k") T)' "$out"
+check_contains "more constants than a scaled offset reaches" "P2-MANY-CONSTANTS (T T)" "$out"
 check_contains "ratio and float arithmetic" 'P2-RATIO-FLOAT (("k") 1.0 ("k") 0.0 ("k") 0.25 ("k"))' "$out"
 check_contains "+ of a symbol signals" "P2-ARITH-TE :TE" "$out"
 check_contains "+ of a string signals" "P2-ARITH-TE2 :TE" "$out"
@@ -391,10 +466,10 @@ check_contains "a slot index past the struct signals" "P2-STRUCT-RANGE (:RANGE :
 check_contains "special variables: global, bound, set" "P2-GLOBAL (10 :YES :EQ :NE (20 30 30 :EQ) 10 NIL :NO (1))" "$out"
 check_contains "an unbound variable signals" "P2-UNBOUND :UNBOUND" "$out"
 check_contains "setq of *package* switches the package" 'P2-PACKAGE ("KEYWORD" "KEYWORD" #<PACKAGE KEYWORD>)' "$out"
-check_contains "a deep expression spills the cache" "P2-DEEP (16 2147483650)" "$out"
-check_contains "heap values across a spill and a bignum" 'P2-DEEP-HEAP ("abc" ("k") ("k") ("k") 1073741826 "abc" ("k") ("k") ("k"))' "$out"
+check_contains "a deep expression spills the cache" "P2-DEEP (16 $DEEP)" "$out"
+check_contains "heap values across a spill and a bignum" "P2-DEEP-HEAP (\"abc\" (\"k\") (\"k\") (\"k\") $LIM2 \"abc\" (\"k\") (\"k\") (\"k\"))" "$out"
 check_contains "eq and not from the cache" "P2-EQNOT ((A T A NIL T A) (NIL NIL NIL T T 1))" "$out"
-check_contains "the fast and slow paths reset the values count" "P2-MV ((2) (1073741824) ((1)))" "$out"
+check_contains "the fast and slow paths reset the values count" "P2-MV ((2) ($LIM) ((1)))" "$out"
 check_contains "struct writes on four threads" "P2-THREADS T" "$out"
 check_contains "the disassembler decodes the frame" "stp x29, x30, [sp, #-96]!" "$out"
 check_contains "the disassembler decodes a fast path" "tbz w9, #0," "$out"

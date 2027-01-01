@@ -44,13 +44,13 @@ endif
 endif
 
 # The object word (specs/obj64.md): `make host OBJ64=1` builds the 64-bit layout
-# (63-bit fixnums) on a 64-bit host, interpreter only, in its own BUILDDIR.  Its
-# FASL cache and heap images are its own too; lib/*.fasl and everything shipped for the Amiga come from the default build.
+# (63-bit fixnums) on a 64-bit host, in its own BUILDDIR.  Its FASL cache and
+# heap images are its own too; lib/*.fasl and everything shipped for the Amiga
+# come from the default build.
 OBJ64 ?=
 ifneq (,$(filter-out 0,$(OBJ64)))
 OBJ64_DEF := -DCL_OBJ64
 OBJ64_SUFFIX := -obj64
-override JIT := 0
 endif
 
 # The AArch64 template JIT (specs/native-backend-a64.md): arm64 macOS and

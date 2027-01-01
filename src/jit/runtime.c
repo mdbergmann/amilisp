@@ -308,7 +308,7 @@ CL_Obj cl_jit_runtime_progv_bind(CL_Obj symbols_list, CL_Obj values_list)
  * Non-allocating; same shape as cl_jit_runtime_dynunbind. */
 CL_Obj cl_jit_runtime_progv_unbind(CL_Obj mark_obj, CL_Obj result)
 {
-    cl_dynbind_restore_to(CL_FIXNUM_VAL(mark_obj));
+    cl_dynbind_restore_to(CL_FIXNUM_INT32(mark_obj));
     return result;
 }
 
@@ -474,7 +474,7 @@ CL_Obj cl_jit_runtime_nth_value(CL_Obj idx_obj, CL_Obj primary)
     CL_Obj result;
     if (!CL_FIXNUM_P(idx_obj))
         cl_error(CL_ERR_TYPE, "NTH-VALUE: index must be a number");
-    idx = CL_FIXNUM_VAL(idx_obj);
+    idx = CL_FIXNUM_INT32(idx_obj);
     if (idx == 0)
         result = primary;
     else
@@ -538,7 +538,7 @@ CL_Obj cl_jit_runtime_aset(CL_Obj vec_obj, CL_Obj idx_obj, CL_Obj val)
     int32_t idx;
     if (!CL_FIXNUM_P(idx_obj))
         cl_error(CL_ERR_TYPE, "ASET: index must be a number");
-    idx = CL_FIXNUM_VAL(idx_obj);
+    idx = CL_FIXNUM_INT32(idx_obj);
     if (CL_BIT_VECTOR_P(vec_obj)) {
         CL_BitVector *bv = (CL_BitVector *)CL_OBJ_TO_PTR(vec_obj);
         int32_t v;
@@ -546,7 +546,7 @@ CL_Obj cl_jit_runtime_aset(CL_Obj vec_obj, CL_Obj idx_obj, CL_Obj val)
             cl_error(CL_ERR_ARGS, "ASET: index %d out of range", (int)idx);
         if (!CL_FIXNUM_P(val))
             cl_error(CL_ERR_TYPE, "ASET: value must be 0 or 1 for bit vector");
-        v = CL_FIXNUM_VAL(val);
+        v = CL_FIXNUM_INT32(val);
         if (v != 0 && v != 1)
             cl_error(CL_ERR_TYPE, "ASET: value must be 0 or 1 for bit vector");
         cl_bv_set_bit(bv, (uint32_t)idx, v);
