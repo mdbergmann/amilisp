@@ -1732,9 +1732,11 @@ static CL_Obj bi_coerce(CL_Obj *args, int n)
     /* (coerce x 'pathname) */
     if (strcmp(tname, "PATHNAME") == 0) {
         if (CL_PATHNAME_P(obj)) return obj;
-        if (CL_ANY_STRING_P(obj)) {
+        if (CL_ANY_STRING_P(obj) || CL_STRING_VECTOR_P(obj)) {
             extern CL_Obj cl_parse_namestring(const char *str, uint32_t len);
-            CL_String *s = (CL_String *)CL_OBJ_TO_PTR(obj);
+            CL_String *s;
+            obj = cl_string_to_bytes(obj);
+            s = (CL_String *)CL_OBJ_TO_PTR(obj);
             return cl_parse_namestring(s->data, s->length);
         }
         cl_error(CL_ERR_TYPE, "COERCE: cannot coerce to PATHNAME");

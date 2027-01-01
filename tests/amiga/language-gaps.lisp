@@ -596,6 +596,12 @@
        (list (file-namestring (w "a/b/c.d")) (directory-namestring (w "a/b/c.d"))
              (pathname-name (parse-namestring (w "a/b/c.d")))
              (pathname-name (pathname (w "a/b/c.d")))))
+  (gap "COERCE to PATHNAME" '(t t)
+       (let ((p (pathname "a/b/c.d")))
+         (list (equal p (coerce (w "a/b/c.d") 'pathname))
+               (equal p (coerce (make-array 7 :element-type 'character :fill-pointer t
+                                              :initial-contents "a/b/c.d")
+                                'pathname)))))
   (gap "GETENV" t (progn (ext:getenv (w "AMILISP_NO_SUCH_VARIABLE")) t))
   (gap "PROVIDE and REQUIRE" '(t nil)
        (list (progn (provide (w "gap-mod")) (and (member "gap-mod" *modules* :test #'string=) t))
