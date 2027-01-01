@@ -650,8 +650,8 @@ static CL_Obj bi_map(CL_Obj *args, int n)
         if (rt == 2) {
             /* STRING result: allocate the (possibly wide) string up front
              * and fill it char-by-char.  This avoids any fixed buffer cap
-             * and preserves characters > 255 (cl_string_set_char_at handles
-             * the wide-string case). */
+             * and preserves characters > 255 (cl_string_put widens the
+             * result at the first one). */
             CL_GC_PROTECT(func);
             result = cl_make_string(NULL, (uint32_t)min_len);
             CL_GC_PROTECT(result);
@@ -665,8 +665,8 @@ static CL_Obj bi_map(CL_Obj *args, int n)
                 CL_Obj val;
                 map_collect_args(seqs, lens, orig_seqs, call_args, nseqs, idx);
                 val = call_func(func, call_args, nseqs);
-                cl_string_set_char_at(result, (uint32_t)idx,
-                                      CL_CHAR_P(val) ? CL_CHAR_VAL(val) : 0);
+                result = cl_string_put(result, (uint32_t)idx,
+                                       CL_CHAR_P(val) ? CL_CHAR_VAL(val) : 0);
             }
             CL_GC_UNPROTECT(2 * nseqs);
             /* CLHS: a result-type length that disagrees with the produced
@@ -1223,9 +1223,9 @@ static CL_Obj bi_merge(CL_Obj *args, int n)
              * protected vector anyway — it is re-derived after the alloc). */
             result = cl_make_string(NULL, (uint32_t)ntotal);
             for (i = 0; i < ntotal; i++)
-                cl_string_set_char_at(result, (uint32_t)i,
-                                      CL_CHAR_P(MERGE_ELT(out, i))
-                                      ? CL_CHAR_VAL(MERGE_ELT(out, i)) : 0);
+                result = cl_string_put(result, (uint32_t)i,
+                                       CL_CHAR_P(MERGE_ELT(out, i))
+                                       ? CL_CHAR_VAL(MERGE_ELT(out, i)) : 0);
         } else if (rt == 4) {
             /* Bit-vector result. */
             result = cl_make_bit_vector((uint32_t)ntotal);

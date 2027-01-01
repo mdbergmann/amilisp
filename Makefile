@@ -327,7 +327,7 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
 SHELL_TESTS_NOARG = test_cross_wide_knob test_test_extra test_aminet_upload \
                     test_ascii_messages test_icons test_gc_arg_order \
                     test_release_clamacs_modules test_symfn_funnel \
-                    test_gc_mark_macros test_version_snapshot
+                    test_gc_mark_macros test_version_snapshot test_cold_verdict
 
 test-fast: $(TEST_BINS) host
 	@echo "=== Running tests (fast tier: skips sento/host-cold-test) ==="
@@ -565,30 +565,7 @@ host-cold-test: host
 	rc=0; \
 	$$runner $(HOST_BIN) --no-userinit --heap 384M --non-interactive --load $(HOST_COLD_TEST_SCRIPT) \
 	  </dev/null > $(HOST_COLD_TEST_LOG) 2>&1 || rc=$$?; \
-	if [ $$rc -eq 124 ]; then \
-	  echo "=== FAIL: host-cold-test timed out after $(HOST_COLD_TEST_TIMEOUT)s (see $(HOST_COLD_TEST_LOG)) ==="; \
-	  tail -30 $(HOST_COLD_TEST_LOG); \
-	  exit 1; \
-	fi; \
-	if grep -q "FATAL Signal" $(HOST_COLD_TEST_LOG); then \
-	  echo "=== FAIL: amilisp crashed during cold load (see $(HOST_COLD_TEST_LOG)) ==="; \
-	  grep -B2 -A1 "FATAL Signal" $(HOST_COLD_TEST_LOG) | head -20; \
-	  exit 1; \
-	fi; \
-	if ! grep -qE "Did [0-9]+ checks" $(HOST_COLD_TEST_LOG); then \
-	  echo "=== FAIL: sento test suite never reported its result line ==="; \
-	  tail -30 $(HOST_COLD_TEST_LOG); \
-	  exit 1; \
-	fi; \
-	if [ $$rc -ne 0 ]; then \
-	  echo "=== FAIL: amilisp exited rc=$$rc ==="; \
-	  tail -30 $(HOST_COLD_TEST_LOG); \
-	  exit 1; \
-	fi; \
-	checks=$$(grep -oE "Did [0-9]+ checks" $(HOST_COLD_TEST_LOG) | head -1); \
-	pass=$$(grep -oE "Pass: [0-9]+" $(HOST_COLD_TEST_LOG) | head -1); \
-	fail=$$(grep -oE "Fail: [0-9]+" $(HOST_COLD_TEST_LOG) | head -1); \
-	echo "=== host-cold-test: PASS ($$checks; $$pass; $$fail) ==="
+	sh scripts/cold-test-verdict.sh $(HOST_COLD_TEST_LOG) $$rc $(HOST_COLD_TEST_TIMEOUT)
 
 # Run all trunk/load-and-test-*.lisp integration scripts and print an
 # aggregate pass/fail tally.  Requires quicklisp and installed shims.

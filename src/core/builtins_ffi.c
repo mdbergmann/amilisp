@@ -325,7 +325,8 @@ static CL_Obj bi_ffi_poke8(CL_Obj *args, int nargs)
 
 /* Resolve the (SOURCE, START, END) span of a byte-source argument.
  * Returns the element count, and sets whichever of SVEC, SSTR and SBV
- * matches SOURCE's representation (exactly one is left non-NULL).  A packed
+ * matches SOURCE's representation (exactly one is left non-NULL, or none
+ * for a wide string, whose characters stand for bytes too).  A packed
  * byte vector (SBV) is the ideal representation here — the copy in/out of
  * foreign memory degenerates to a single memcpy. */
 static uint32_t ffi_byte_span(CL_Obj source, CL_Obj start_arg, CL_Obj end_arg,
@@ -341,6 +342,8 @@ static uint32_t ffi_byte_span(CL_Obj source, CL_Obj start_arg, CL_Obj end_arg,
     if (CL_STRING_P(source)) {
         *sstr = (CL_String *)CL_OBJ_TO_PTR(source);
         len = (*sstr)->length;
+    } else if (CL_ANY_STRING_P(source)) {
+        len = cl_string_length(source);
     } else if (CL_BYTE_VECTOR_P(source)) {
         *sbv = (CL_ByteVector *)CL_OBJ_TO_PTR(source);
         if ((*sbv)->elt_shift)
@@ -438,7 +441,16 @@ static CL_Obj bi_ffi_poke_bytes(CL_Obj *args, int nargs)
         svec = (CL_Vector *)CL_OBJ_TO_PTR(args[1]);
     }
 
-    if (sstr) {
+    if (CL_ANY_STRING_P(args[1]) && !CL_STRING_P(args[1])) {
+        for (i = 0; i < count; i++) {
+            int ch = cl_string_char_at(args[1], start + i);
+            if (ch > 255)
+                cl_error(CL_ERR_TYPE,
+                         "FFI:POKE-BYTES: character %u has code %d, not in [0,255]",
+                         (unsigned)(start + i), ch);
+            dest[i] = (uint8_t)ch;
+        }
+    } else if (sstr) {
         memcpy(dest, sstr->data + start, count);
     } else if (sbv) {
         /* Packed byte vector: raw bytes straight into foreign memory. */
@@ -516,7 +528,10 @@ static CL_Obj bi_ffi_peek_bytes(CL_Obj *args, int nargs)
         svec = (CL_Vector *)CL_OBJ_TO_PTR(args[1]);
     }
 
-    if (sstr) {
+    if (CL_ANY_STRING_P(args[1]) && !CL_STRING_P(args[1])) {
+        for (i = 0; i < count; i++)
+            cl_string_set_char_at(args[1], start + i, src[i]);
+    } else if (sstr) {
         memcpy(sstr->data + start, src, count);
     } else if (sbv) {
         /* Packed byte vector: raw bytes straight out of foreign memory. */

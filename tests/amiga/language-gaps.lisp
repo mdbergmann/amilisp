@@ -512,4 +512,126 @@
                            (eq s (read-from-string (prin1-to-string s))))
                  collect i))))
 
+;;; --- Characters stored into strings (CLHS 15.2 AREF, 16.2 MAKE-STRING) ---
+;;; A character above #xFF used to be cut down to 8 bits.  HI is one where
+;;; the build has them and a Latin-1 one elsewhere, so every case runs on
+;;; both; a one-byte string refuses it instead of storing something else.
+
+(let* ((wide (> char-code-limit #x10000))
+       (hi (code-char (if wide #x3bb #xe4)))
+       (up (code-char (if wide #x39b #xc4)))
+       (want (list #\a hi)))
+  (flet ((chars (s) (and (stringp s) (coerce s 'list))))
+    (gap "MAP to a string" (list want want want want)
+         (list (chars (map 'string #'identity want))
+               (chars (map 'simple-string #'identity want))
+               (chars (map '(vector character) #'identity want))
+               ;; the result is replaced by a wide one half way through
+               (chars (map 'string (lambda (c) (make-list 50) c) want))))
+    (gap "MAP with CHAR-UPCASE" (list #\A up)
+         (chars (map 'string #'char-upcase (coerce want 'string))))
+    (gap "MERGE to a string" want
+         (chars (merge 'string (list #\a) (list hi) #'char<)))
+    (gap "SUBSTITUTE in a one-byte string" (list (list hi #\b) (list hi #\b) '(#\a #\b))
+         (let ((s (copy-seq "ab")))
+           (list (chars (substitute hi #\a s))
+                 (chars (nsubstitute hi #\a (copy-seq "ab")))
+                 (chars s))))
+    (gap "SUBSTITUTE without a match" '(#\a #\b) (chars (substitute hi #\x "ab")))
+    (gap "a new string holds any character" (list want want want want want want want)
+         (list (let ((s (make-string 2 :initial-element #\a))) (setf (char s 1) hi) (chars s))
+               (let ((s (make-string 2 :initial-element #\a))) (setf (schar s 1) hi) (chars s))
+               (let ((s (make-string 2 :initial-element #\a))) (setf (aref s 1) hi) (chars s))
+               (let ((s (make-sequence 'string 2 :initial-element #\a))) (setf (elt s 1) hi) (chars s))
+               (chars (map-into (make-string 2) #'identity want))
+               (chars (replace (make-string 2) want))
+               (chars (fill (make-string 2 :initial-element #\a) hi :start 1))))
+    (gap "MAKE-SEQUENCE honours BASE-CHAR" '(t t)
+         (list (typep (make-sequence 'base-string 2) 'base-string)
+               (typep (make-sequence '(vector base-char) 2) 'base-string)))
+    (gap "a one-byte string keeps Latin-1" (list 255 228)
+         (let ((s (make-string 2 :element-type 'base-char)))
+           (setf (char s 0) (code-char 255) (char s 1) (code-char 228))
+           (map 'list #'char-code s)))
+    (when wide
+      (gap "case change that leaves Latin-1" '((376 97) (376 97))
+           (let ((s (coerce (list (code-char 255) #\a) 'string)))
+             (list (map 'list #'char-code (string-upcase s :end 1))
+                   (map 'list #'char-code (string-capitalize s)))))
+      (dolist (store (list (lambda (s) (setf (char s 0) hi))
+                           (lambda (s) (setf (schar s 0) hi))
+                           (lambda (s) (setf (aref s 0) hi))
+                           (lambda (s) (setf (elt s 0) hi))
+                           (lambda (s) (setf (row-major-aref s 0) hi))
+                           (lambda (s) (setf (subseq s 0 1) (string hi)))
+                           (lambda (s) (fill s hi))
+                           (lambda (s) (replace s (string hi)))
+                           (lambda (s) (map-into s #'identity (list hi)))))
+        (gap "a one-byte string refuses a wide character" (list t "ab")
+             (let ((s (make-string 2 :element-type 'base-char)))
+               (replace s "ab")
+               (list (handler-case (progn (funcall store s) :stored)
+                       (type-error (e) (eql hi (type-error-datum e))))
+                     s)))))))
+
+;;; --- Strings from MAKE-STRING handed to the C side ---
+;;; Where the build has wide strings these are such, whatever they hold.
+;;; Many builtins took only the one-byte kind: a pathname component of the
+;;; other kind just vanished from the namestring.
+
+(defpackage :gap-shadow (:use))
+(flet ((w (s) (replace (make-string (length s)) s)))
+  (gap "MAKE-PATHNAME components" '("/a/b/c.d" "c" "d" t "c.d" "/a/b/" "")
+       (let ((p (make-pathname :directory (list :absolute (w "a") "b")
+                               :name (w "c") :type (w "d")
+                               :defaults (make-pathname))))
+         (list #-amigaos (namestring p)
+               #+amigaos "/a/b/c.d"
+               (pathname-name p) (pathname-type p)
+               (equal p (make-pathname :directory '(:absolute "a" "b") :name "c" :type "d"
+                                       :defaults (make-pathname)))
+               (file-namestring p) "/a/b/"
+               (file-namestring (w "")))))
+  (gap "namestring functions" '("c.d" "a/b/" "c" "c")
+       (list (file-namestring (w "a/b/c.d")) (directory-namestring (w "a/b/c.d"))
+             (pathname-name (parse-namestring (w "a/b/c.d")))
+             (pathname-name (pathname (w "a/b/c.d")))))
+  (gap "GETENV" t (progn (ext:getenv (w "AMILISP_NO_SUCH_VARIABLE")) t))
+  (gap "PROVIDE and REQUIRE" '(t nil)
+       (list (progn (provide (w "gap-mod")) (and (member "gap-mod" *modules* :test #'string=) t))
+             (require (w "gap-mod"))))
+  (gap "LOAD of a missing file is a file error, not a type error" t
+       (handler-case (load (w "no-such-gap-file.lisp"))
+         (type-error () nil) (error () t)))
+  (gap "SHADOW" '("ONE" "TWO" "Z")
+       (progn (shadow (w "ONE") :gap-shadow)
+              (shadow (list (w "TWO") #\Z) :gap-shadow)
+              (loop for n in '("ONE" "TWO" "Z")
+                    collect (symbol-name (find-symbol n :gap-shadow)))))
+  (gap "USE-PACKAGE and GENTEMP" '(t t t)
+       (list (progn (use-package (w "GAP-NOCL") :gap-shadow)
+                    (and (member (find-package :gap-nocl) (package-use-list :gap-shadow)) t))
+             (progn (unuse-package (w "GAP-NOCL") :gap-shadow)
+                    (null (package-use-list :gap-shadow)))
+             (eq (symbol-package (gentemp (w "G") (w "GAP-SHADOW"))) (find-package :gap-shadow))))
+  (gap "DESCRIBE" t
+       (and (search "Length: 3" (with-output-to-string (o) (describe (w "abc") o))) t))
+  (gap "bytes to foreign memory and back" '(3 3 "abc")
+       (let ((p (ffi:alloc-foreign 4)) (s (make-string 3)))
+         (unwind-protect (list (ffi:poke-bytes p (w "abc")) (ffi:peek-bytes p s) s)
+           (ffi:free-foreign p))))
+  ;; U+00FF and U+00B5 have their capitals above #xFF, which a one-byte
+  ;; string cannot hold: the destructive functions leave them alone.
+  (flet ((narrow (&rest codes)
+           (let ((s (make-string (length codes) :element-type 'base-char)))
+             (loop for i from 0
+                   for c in codes
+                   do (setf (char s i) (code-char c)))
+             s))
+         (codes (s) (map 'list #'char-code s)))
+    (gap "NSTRING-UPCASE of a one-byte string" '(65 255 181 66)
+         (codes (nstring-upcase (narrow 97 255 181 98))))
+    (gap "NSTRING-CAPITALIZE of a one-byte string" '(255 32 181 32 66 99)
+         (codes (nstring-capitalize (narrow 255 32 181 32 98 67))))))
+
 (format t "~&GAPS-DONE ~D failure~:P~%" *gap-failures*)

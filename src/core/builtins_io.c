@@ -410,7 +410,7 @@ static void cl_resolve_input_namestring(CL_Obj input, char *out, size_t outsz,
 
     if (CL_PATHNAME_P(input)) {
         path_pn = input;
-    } else if (CL_STRING_P(input)) {
+    } else if (CL_STRING_P(input = cl_string_to_bytes(input))) {
         CL_String *s = (CL_String *)CL_OBJ_TO_PTR(input);
         path_pn = cl_parse_namestring(s->data, s->length);
     } else {
@@ -1684,6 +1684,7 @@ static CL_Obj bi_compile_file(CL_Obj *args, int n)
     /* Parse keyword args: :output-file, :verbose */
     for (i = 1; i + 1 < n; i += 2) {
         if (args[i] == cl_intern_keyword("OUTPUT-FILE", 11)) {
+            args[i + 1] = cl_string_to_bytes(args[i + 1]);
             if (CL_PATHNAME_P(args[i + 1])) {
                 cl_coerce_to_namestring(args[i + 1], out_path, sizeof(out_path));
             } else if (CL_STRING_P(args[i + 1])) {
@@ -2090,6 +2091,7 @@ static CL_Obj bi_compile_file_pathname(CL_Obj *args, int n)
     /* Check for :output-file keyword override */
     for (i = 1; i + 1 < n; i += 2) {
         if (args[i] == cl_intern_keyword("OUTPUT-FILE", 11)) {
+            args[i + 1] = cl_string_to_bytes(args[i + 1]);
             if (CL_PATHNAME_P(args[i + 1])) {
                 cl_coerce_to_namestring(args[i + 1], out_path, sizeof(out_path));
             } else if (CL_STRING_P(args[i + 1])) {
@@ -2650,6 +2652,9 @@ static CL_Obj bi_gentemp(CL_Obj *args, int n)
     int plen;
     char char_pkg_name[2]; /* for character package designator */
 
+    /* Both names converted before a pointer into either is taken. */
+    if (n > 1 && (CL_ANY_STRING_P(args[1]) || CL_STRING_VECTOR_P(args[1])))
+        args[1] = cl_string_to_name(args[1]);
     if (n > 0) {
         /* CLHS: prefix must be a STRING; anything else (including NIL)
          * is a TYPE-ERROR.  The ansi-test gentemp.error.1 walks
@@ -3122,6 +3127,7 @@ static CL_Obj bi_boot_trace_clos(CL_Obj *args, int n)
 {
     if (n != 3 || cl_quiet_boot) return CL_NIL;
     if (!CL_FIXNUM_P(args[0]) || !CL_FIXNUM_P(args[1])) return CL_NIL;
+    args[2] = cl_string_to_bytes(args[2]);
     if (!CL_STRING_P(args[2])) return CL_NIL;
     {
         int32_t elapsed = (int32_t)CL_FIXNUM_VAL(args[0]);
@@ -4145,6 +4151,7 @@ static CL_Obj bi_provide(CL_Obj *args, int n)
     CL_Obj name_str, modules;
 
     CL_UNUSED(n);
+    args[0] = cl_string_to_bytes(args[0]);
     name = module_name_cstr(args[0], &len, charbuf);
 
     if (module_provided_p(name, len, 0))
@@ -4170,6 +4177,7 @@ static CL_Obj bi_require(CL_Obj *args, int n)
     const char *name;
     char charbuf[8];
 
+    args[0] = cl_string_to_bytes(args[0]);
     name = module_name_cstr(args[0], &len, charbuf);
 
     /* Already provided?  Case-folded: (require :asdf) after (require "asdf")
@@ -4185,7 +4193,7 @@ static CL_Obj bi_require(CL_Obj *args, int n)
          * allocs), and the pathnames cursor must stay forwarded across each
          * load. */
         CL_Obj pathnames = args[1];
-        if (CL_STRING_P(pathnames) || CL_PATHNAME_P(pathnames)) {
+        if (CL_ANY_STRING_P(pathnames) || CL_PATHNAME_P(pathnames)) {
             /* Single pathname */
             CL_Obj load_args[1];
             load_args[0] = pathnames;
@@ -4584,7 +4592,7 @@ static CL_Obj bi_executable_path(CL_Obj *args, int n)
 
 static CL_Obj bi_getenv(CL_Obj *args, int n)
 {
-    CL_Obj name_obj = args[0];
+    CL_Obj name_obj = args[0] = cl_string_to_bytes(args[0]);
     const char *result;
     CL_UNUSED(n);
     if (!CL_STRING_P(name_obj))
@@ -4643,7 +4651,7 @@ static CL_Obj bi_getcwd(CL_Obj *args, int n)
 
 static CL_Obj bi_system_command(CL_Obj *args, int n)
 {
-    CL_Obj cmd_obj = args[0];
+    CL_Obj cmd_obj = args[0] = cl_string_to_bytes(args[0]);
     CL_String *s;
     int exit_code;
     CL_UNUSED(n);
@@ -4663,7 +4671,7 @@ static CL_Obj bi_system_command(CL_Obj *args, int n)
  * blocks until the OS gives up. */
 static CL_Obj bi_open_tcp_stream(CL_Obj *args, int n)
 {
-    CL_Obj host_obj = args[0];
+    CL_Obj host_obj = args[0] = cl_string_to_bytes(args[0]);
     CL_Obj port_obj = args[1];
     CL_String *host_str;
     int port;
@@ -4729,7 +4737,7 @@ static CL_Obj bi_socket_listen(CL_Obj *args, int n)
     port = CL_FIXNUM_VAL(port_obj);
     if (port < 0 || port > 65535)
         cl_error(CL_ERR_GENERAL, "EXT:SOCKET-LISTEN: port must be 0-65535");
-    if (n >= 2 && CL_STRING_P(args[1])) {
+    if (n >= 2 && CL_STRING_P(args[1] = cl_string_to_bytes(args[1]))) {
         /* Copied out of the arena: cl_make_listen_stream_addr allocates. */
         CL_String *s = (CL_String *)CL_OBJ_TO_PTR(args[1]);
         if (s->length == 0 || s->length >= sizeof(addr_buf))
@@ -4863,6 +4871,7 @@ static CL_Obj bi_open_udp_stream(CL_Obj *args, int n)
     char host_buf[256];
     uint32_t hl;
     CL_UNUSED(n);
+    args[0] = cl_string_to_bytes(args[0]);
     if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "EXT:OPEN-UDP-STREAM: host must be a string");
     if (!CL_FIXNUM_P(args[1]))
@@ -5542,6 +5551,7 @@ static const char *tls_string_arg(CL_Obj obj, char *buf, uint32_t bufsize,
 {
     CL_String *s;
     if (CL_NULL_P(obj)) return NULL;
+    obj = cl_string_to_bytes(obj);
     if (!CL_STRING_P(obj))
         cl_error(CL_ERR_TYPE, "%s: %s must be a string or NIL", who, what);
     s = (CL_String *)CL_OBJ_TO_PTR(obj);

@@ -337,7 +337,7 @@ static void describe_cons(CL_Obj obj, CL_Obj stream)
 
 static void describe_string(CL_Obj obj, CL_Obj stream)
 {
-    uint32_t len = ((CL_String *)CL_OBJ_TO_PTR(obj))->length;
+    uint32_t len = cl_string_length(obj);
     char buf[64];
 
     CL_GC_PROTECT(stream);
@@ -888,7 +888,7 @@ void cl_describe_to_stream(CL_Obj obj, CL_Obj stream)
      * jump table bug (undefined .L labels during link) */
     if (CL_SYMBOL_P(obj))       { describe_symbol(obj, stream);       return; }
     if (CL_CONS_P(obj))         { describe_cons(obj, stream);         return; }
-    if (CL_STRING_P(obj))       { describe_string(obj, stream);       return; }
+    if (CL_ANY_STRING_P(obj))   { describe_string(obj, stream);       return; }
     if (CL_FUNCTION_P(obj))     { describe_function(obj, stream);     return; }
     if (CL_FFI_STUB_P(obj))     { describe_ffi_stub(obj, stream);     return; }
     if (CL_CLOSURE_P(obj))      { describe_closure(obj, stream);      return; }

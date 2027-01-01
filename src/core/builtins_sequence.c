@@ -1967,7 +1967,7 @@ static CL_Obj do_subst(int mode, int destructive, CL_Obj *args, int n)
     SeqArgs sa;
     CL_Obj tmp = CL_NIL, result = CL_NIL, tail = CL_NIL, cur;
     int32_t i, len, end, replaced = 0;
-    int is_list;
+    int is_list, widen;
 
     cl_check_seq_keywords(args, n, 3,
         SK_KEY | SK_START | SK_END | SK_FROM_END | SK_COUNT |
@@ -2018,8 +2018,13 @@ static CL_Obj do_subst(int mode, int destructive, CL_Obj *args, int n)
         }
     }
 
+    /* A base string cannot take a character above #xFF: the result is then a
+     * wide copy, for NSUBSTITUTE too (CLHS lets it return a new sequence). */
+    widen = replaced > 0 && CL_CHAR_P(newitem) &&
+            (uint32_t)CL_CHAR_VAL(newitem) > 0xFF;
+
     /* Produce the result. */
-    if (destructive) {
+    if (destructive && !(widen && CL_STRING_P(seq))) {
         if (is_list) {
             cur = seq;
             for (i = 0; i < len && !CL_NULL_P(cur); i++, cur = cl_cdr(cur))
@@ -2043,6 +2048,10 @@ static CL_Obj do_subst(int mode, int destructive, CL_Obj *args, int n)
         CL_GC_UNPROTECT(1);
     } else {
         result = copy_array_seq(seq);
+#ifdef CL_WIDE_STRINGS
+        if (widen && CL_STRING_P(result))
+            result = cl_string_widen(result);
+#endif
         for (i = sa.start; i < end; i++)
             arr_seq_set(result, i, arr_seq_get(tmp, i));
     }

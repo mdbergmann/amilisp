@@ -201,6 +201,7 @@ static CL_Obj bi_amiga_open_library(CL_Obj *args, int nargs)
     char namebuf[128];
     uint32_t version, base;
 
+    args[0] = cl_string_to_bytes(args[0]);
     if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "AMIGA:OPEN-LIBRARY: name must be a string");
     s = (CL_String *)CL_OBJ_TO_PTR(args[0]);

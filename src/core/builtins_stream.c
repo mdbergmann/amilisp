@@ -1582,7 +1582,8 @@ static CL_Obj bi_mkdir(CL_Obj *args, int n)
 {
     CL_String *str;
     CL_UNUSED(n);
-    if (!CL_ANY_STRING_P(args[0]))
+    args[0] = cl_string_to_bytes(args[0]);
+    if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "%MKDIR: argument must be a string");
     str = (CL_String *)CL_OBJ_TO_PTR(args[0]);
     return (platform_mkdir(str->data) == 0) ? CL_T : CL_NIL;
@@ -1595,7 +1596,8 @@ static CL_Obj bi_file_namestring(CL_Obj *args, int n)
     const char *data;
     uint32_t len, i, last_sep;
     CL_UNUSED(n);
-    if (!CL_ANY_STRING_P(args[0]))
+    args[0] = cl_string_to_bytes(args[0]);
+    if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "FILE-NAMESTRING: argument must be a string");
     str = (CL_String *)CL_OBJ_TO_PTR(args[0]);
     data = str->data;
@@ -1615,7 +1617,8 @@ static CL_Obj bi_directory_namestring(CL_Obj *args, int n)
     const char *data;
     uint32_t len, i, last_sep;
     CL_UNUSED(n);
-    if (!CL_ANY_STRING_P(args[0]))
+    args[0] = cl_string_to_bytes(args[0]);
+    if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "DIRECTORY-NAMESTRING: argument must be a string");
     str = (CL_String *)CL_OBJ_TO_PTR(args[0]);
     data = str->data;

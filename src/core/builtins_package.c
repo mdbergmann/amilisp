@@ -427,7 +427,7 @@ static CL_Obj bi_use_package(CL_Obj *args, int nargs)
     CL_Obj to_use = args[0];
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
-    if (CL_PACKAGE_P(to_use) || CL_STRING_P(to_use) || CL_SYMBOL_P(to_use)) {
+    if (CL_PACKAGE_P(to_use) || CL_ANY_STRING_P(to_use) || CL_SYMBOL_P(to_use)) {
         cl_use_package(coerce_to_package(to_use), pkg);
     } else {
         /* List.  GC SAFETY: cl_use_package conses — protect cursor+pkg. */
@@ -448,7 +448,7 @@ static CL_Obj bi_unuse_package(CL_Obj *args, int nargs)
     CL_Obj to_unuse = args[0];
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
-    if (CL_PACKAGE_P(to_unuse) || CL_STRING_P(to_unuse) || CL_SYMBOL_P(to_unuse)) {
+    if (CL_PACKAGE_P(to_unuse) || CL_ANY_STRING_P(to_unuse) || CL_SYMBOL_P(to_unuse)) {
         cl_unuse_package(coerce_to_package(to_unuse), pkg);
     } else {
         CL_GC_PROTECT(to_unuse);
@@ -468,24 +468,26 @@ static CL_Obj bi_shadow(CL_Obj *args, int nargs)
     CL_Obj symbols = args[0];
     CL_Obj pkg = (nargs > 1) ? coerce_to_package(args[1]) : cl_current_package;
 
-    if (CL_STRING_P(symbols) || CL_SYMBOL_P(symbols)) {
+    CL_GC_PROTECT(pkg);
+    if (NAME_STRING_P(symbols) || CL_CHAR_P(symbols) || CL_SYMBOL_P(symbols)) {
         const char *name;
         uint32_t len;
+        symbols = plain_name(symbols);
         get_name_str(symbols, &name, &len);
         cl_shadow_symbol(name, len, pkg);
     } else {
         /* GC SAFETY: cl_shadow_symbol interns/conses — protect cursor+pkg. */
         CL_GC_PROTECT(symbols);
-        CL_GC_PROTECT(pkg);
         while (!CL_NULL_P(symbols)) {
             const char *name;
             uint32_t len;
-            get_name_str(cl_car(symbols), &name, &len);
+            get_name_str(plain_name(cl_car(symbols)), &name, &len);
             cl_shadow_symbol(name, len, pkg);
             symbols = cl_cdr(symbols);
         }
-        CL_GC_UNPROTECT(2);
+        CL_GC_UNPROTECT(1);
     }
+    CL_GC_UNPROTECT(1);
     return SYM_T;
 }
 

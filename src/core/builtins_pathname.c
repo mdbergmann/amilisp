@@ -530,6 +530,7 @@ static CL_Obj bi_parse_namestring(CL_Obj *args, int n)
     CL_Obj arg = args[0];
     CL_UNUSED(n);
     if (CL_PATHNAME_P(arg)) return arg;
+    arg = cl_string_to_bytes(arg);
     if (CL_STRING_P(arg)) {
         CL_String *s = (CL_String *)CL_OBJ_TO_PTR(arg);
         return cl_parse_namestring(s->data, s->length);
@@ -609,6 +610,33 @@ static CL_Obj bi_pathname_version(CL_Obj *args, int n)
     return ((CL_Pathname *)CL_OBJ_TO_PTR(pn_obj))->version;
 }
 
+/* A component for a pathname, whose strings are all one-byte strings: the
+ * namestring and comparison code reads their bytes.  A directory list with
+ * another string in it is copied.  Allocates (roots its argument). */
+static CL_Obj component_to_bytes(CL_Obj comp)
+{
+    CL_Obj rest, cell, result = CL_NIL, tail = CL_NIL;
+
+    if (!CL_CONS_P(comp)) return cl_string_to_bytes(comp);
+    for (rest = comp; CL_CONS_P(rest); rest = cl_cdr(rest)) {
+        CL_Obj c = cl_car(rest);
+        if (!CL_STRING_P(c) && (CL_ANY_STRING_P(c) || CL_STRING_VECTOR_P(c)))
+            break;
+    }
+    if (!CL_CONS_P(rest)) return comp;
+    CL_GC_PROTECT(comp);
+    CL_GC_PROTECT(result);
+    CL_GC_PROTECT(tail);
+    for (; CL_CONS_P(comp); comp = cl_cdr(comp)) {
+        cell = cl_cons(cl_string_to_bytes(cl_car(comp)), CL_NIL);
+        if (CL_NULL_P(result)) result = cell;
+        else ((CL_Cons *)CL_OBJ_TO_PTR(tail))->cdr = cell;
+        tail = cell;
+    }
+    CL_GC_UNPROTECT(3);
+    return result;
+}
+
 /* (make-pathname &key host device directory name type version defaults) */
 static CL_Obj bi_make_pathname(CL_Obj *args, int n)
 {
@@ -633,6 +661,9 @@ static CL_Obj bi_make_pathname(CL_Obj *args, int n)
         }
     }
     CL_GC_PROTECT(def_pn);
+    for (i = 0; i + 1 < n; i += 2)
+        if (args[i] != KW_DEFAULTS)
+            args[i + 1] = component_to_bytes(args[i + 1]);
 
     for (i = 0; i + 1 < n; i += 2) {
         CL_Obj key = args[i];
@@ -1008,6 +1039,7 @@ static CL_Obj bi_amiga_namestring_roundtrip(CL_Obj *args, int n)
     CL_String *s;
     CL_UNUSED(n);
 
+    args[0] = cl_string_to_bytes(args[0]);
     if (!CL_STRING_P(args[0]))
         cl_error(CL_ERR_TYPE, "%%AMIGA-NAMESTRING-ROUNDTRIP: expected a simple string");
     s = (CL_String *)CL_OBJ_TO_PTR(args[0]);

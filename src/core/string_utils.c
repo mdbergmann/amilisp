@@ -290,7 +290,54 @@ CL_Obj cl_string_substring(CL_Obj str, uint32_t start, uint32_t end)
     }
 }
 
+CL_Obj cl_string_to_bytes(CL_Obj str)
+{
+    uint32_t i, len, pos = 0;
+    CL_Obj result;
+    char u8[4];
+
+    if (CL_STRING_P(str) || !(CL_ANY_STRING_P(str) || CL_STRING_VECTOR_P(str)))
+        return str;
+    len = cl_string_length(str);
 #ifdef CL_WIDE_STRINGS
+#define BYTES_OF(ch) cl_utf8_encode((ch), u8)
+#else
+#define BYTES_OF(ch) (u8[0] = (char)(ch), 1)
+#endif
+    for (i = 0; i < len; i++) {
+        int nb = BYTES_OF(cl_string_char_at(str, i));
+        pos += nb ? (uint32_t)nb : 1;
+    }
+    CL_GC_PROTECT(str);
+    result = cl_make_string(NULL, pos);
+    CL_GC_UNPROTECT(1);
+    for (i = pos = 0; i < len; i++) {
+        int nb = BYTES_OF(cl_string_char_at(str, i));
+        if (nb == 0) { nb = 1; u8[0] = '?'; }   /* a lone surrogate */
+        memcpy(((CL_String *)CL_OBJ_TO_PTR(result))->data + pos, u8, (size_t)nb);
+        pos += (uint32_t)nb;
+    }
+#undef BYTES_OF
+    return result;
+}
+
+CL_Obj cl_string_put(CL_Obj str, uint32_t idx, int ch)
+{
+#ifdef CL_WIDE_STRINGS
+    if ((uint32_t)ch > 0xFF && CL_STRING_P(str))
+        str = cl_string_widen(str);
+#endif
+    cl_string_set_char_at(str, idx, ch);
+    return str;
+}
+
+#ifdef CL_WIDE_STRINGS
+
+void cl_string_store_too_wide(int ch)
+{
+    cl_signal_type_error(CL_MAKE_CHAR(ch), "BASE-CHAR",
+                         "storing into a one-byte string (use MAKE-STRING)");
+}
 
 CL_Obj cl_string_widen(CL_Obj base_str)
 {

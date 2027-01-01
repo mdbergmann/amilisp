@@ -612,7 +612,7 @@ static CL_Obj bi_string_upcase(CL_Obj *args, int n)
         int ch = cl_string_char_at(result, i);
         int up = cl_toupper(ch);
         if (up != ch)
-            cl_string_set_char_at(result, i, up);
+            result = cl_string_put(result, i, up);
     }
     return result;
 }
@@ -629,7 +629,7 @@ static CL_Obj bi_string_downcase(CL_Obj *args, int n)
         int ch = cl_string_char_at(result, i);
         int lo = cl_tolower(ch);
         if (lo != ch)
-            cl_string_set_char_at(result, i, lo);
+            result = cl_string_put(result, i, lo);
     }
     return result;
 }
@@ -1664,15 +1664,25 @@ static CL_Obj bi_string_capitalize(CL_Obj *args, int n)
         int is_alpha_c = cl_isalpha(c);
         int is_alnum = is_alpha_c || (c >= '0' && c <= '9');
         if (!in_word && is_alpha_c) {
-            cl_string_set_char_at(result, i, cl_toupper(c));
+            result = cl_string_put(result, i, cl_toupper(c));
             in_word = 1;
         } else if (in_word && is_alnum) {
-            cl_string_set_char_at(result, i, cl_tolower(c));
+            result = cl_string_put(result, i, cl_tolower(c));
         } else {
             in_word = is_alnum;
         }
     }
     return result;
+}
+
+/* The destructive case functions cannot widen their argument.  A mapping
+ * that leaves the one-byte range (towupper: U+00FF -> U+0178) therefore
+ * leaves the character of a one-byte string as it is. */
+static void nstring_store(CL_Obj str, uint32_t idx, int ch)
+{
+    if (ch > 0xFF && CL_STRING_P(str))
+        return;
+    cl_string_set_char_at(str, idx, ch);
 }
 
 static CL_Obj bi_nstring_upcase(CL_Obj *args, int n)
@@ -1686,7 +1696,7 @@ static CL_Obj bi_nstring_upcase(CL_Obj *args, int n)
         int ch = cl_string_char_at(args[0], i);
         int up = cl_toupper(ch);
         if (up != ch)
-            cl_string_set_char_at(args[0], i, up);
+            nstring_store(args[0], i, up);
     }
     return args[0];
 }
@@ -1702,7 +1712,7 @@ static CL_Obj bi_nstring_downcase(CL_Obj *args, int n)
         int ch = cl_string_char_at(args[0], i);
         int lo = cl_tolower(ch);
         if (lo != ch)
-            cl_string_set_char_at(args[0], i, lo);
+            nstring_store(args[0], i, lo);
     }
     return args[0];
 }
@@ -1720,10 +1730,10 @@ static CL_Obj bi_nstring_capitalize(CL_Obj *args, int n)
         int is_alpha_c = cl_isalpha(c);
         int is_alnum = is_alpha_c || (c >= '0' && c <= '9');
         if (!in_word && is_alpha_c) {
-            cl_string_set_char_at(args[0], i, cl_toupper(c));
+            nstring_store(args[0], i, cl_toupper(c));
             in_word = 1;
         } else if (in_word && is_alnum) {
-            cl_string_set_char_at(args[0], i, cl_tolower(c));
+            nstring_store(args[0], i, cl_tolower(c));
         } else {
             in_word = is_alnum;
         }
@@ -1911,12 +1921,12 @@ static CL_Obj KW_ELEMENT_TYPE;
 /* Decide whether MAKE-STRING with element-type ET should allocate a wide
  * string so stores of code points > 255 are lossless.  CHARACTER and
  * EXTENDED-CHAR (and deftypes expanding to them, e.g. babel's UNICODE-CHAR)
- * need a wide string; BASE-CHAR / STANDARD-CHAR stay narrow.  DEPTH bounds
- * deftype-expansion recursion. */
+ * need a wide string, and so does a type not understood here; only BASE-CHAR
+ * and STANDARD-CHAR are narrow.  DEPTH bounds deftype-expansion recursion. */
 static int make_string_want_wide(CL_Obj et, int depth)
 {
     extern CL_Obj cl_get_type_expander(CL_Obj name);
-    if (depth <= 0) return 0;
+    if (depth <= 0) return 1;
     if (CL_SYMBOL_P(et)) {
         const char *nm = cl_symbol_name(et);
         if (strcmp(nm, "CHARACTER") == 0 || strcmp(nm, "EXTENDED-CHAR") == 0)
@@ -1929,7 +1939,7 @@ static int make_string_want_wide(CL_Obj et, int depth)
                 return make_string_want_wide(cl_vm_apply(ex, NULL, 0), depth - 1);
         }
     }
-    return 0;
+    return 1;
 }
 #endif
 
@@ -1937,7 +1947,7 @@ static CL_Obj bi_make_string_fn(CL_Obj *args, int n)
 {
     uint32_t size;
     int fill_char = ' ';  /* default fill (full code point) */
-    int want_wide = 0;
+    int want_wide = 1;    /* the default element type is CHARACTER */
     int i;
     CL_Obj result;
 
@@ -1953,11 +1963,8 @@ static CL_Obj bi_make_string_fn(CL_Obj *args, int n)
             fill_char = (int)CL_CHAR_VAL(args[i + 1]);
         } else if (args[i] == KW_ELEMENT_TYPE) {
 #ifdef CL_WIDE_STRINGS
-            /* Honor an explicit general CHARACTER element-type by widening
-             * so wide chars stored later are not truncated.  A plain
-             * (make-string n) keeps the memory-efficient narrow default. */
-            if (make_string_want_wide(args[i + 1], 16))
-                want_wide = 1;
+            /* An explicit BASE-CHAR asks for the one-byte storage. */
+            want_wide = make_string_want_wide(args[i + 1], 16);
 #endif
         }
     }
@@ -1968,6 +1975,7 @@ static CL_Obj bi_make_string_fn(CL_Obj *args, int n)
     result = want_wide ? cl_make_wide_string(NULL, size)
                        : cl_make_string(NULL, size);
 #else
+    (void)want_wide;
     result = cl_make_string(NULL, size);
 #endif
     {

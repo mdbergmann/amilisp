@@ -87,8 +87,8 @@ int cl_inspect_component_count(CL_Obj obj)
         return 2;
     if (CL_SYMBOL_P(obj))
         return 5;
-    if (CL_STRING_P(obj))
-        return (int)((CL_String *)CL_OBJ_TO_PTR(obj))->length;
+    if (CL_ANY_STRING_P(obj))
+        return (int)cl_string_length(obj);
     if (CL_VECTOR_P(obj))
         return (int)cl_vector_active_length((CL_Vector *)CL_OBJ_TO_PTR(obj));
     if (CL_STRUCT_P(obj))

@@ -897,7 +897,7 @@ static CL_Obj bi_all_threads(CL_Obj *args, int n)
  * need no transient C buffer allocation. */
 static void dump_print_name(CL_Obj name)
 {
-    if (CL_NULL_P(name) || !CL_STRING_P(name)) {
+    if (CL_NULL_P(name) || !CL_ANY_STRING_P(name)) {
         fprintf(stderr, "(unnamed)");
         return;
     }

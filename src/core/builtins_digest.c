@@ -170,7 +170,7 @@ static void octet_source(CL_Obj obj, const char *who, const char *what, OctetSrc
         s->len = cl_bytevec_active_length(bv);
         return;
     }
-    if (CL_STRING_P(obj))
+    if (CL_ANY_STRING_P(obj))
         cl_error(CL_ERR_TYPE, "%s: %s is a string; digests take octets - encode "
                  "it first, e.g. (map '(vector (unsigned-byte 8)) #'char-code s) "
                  "for ASCII", who, what);

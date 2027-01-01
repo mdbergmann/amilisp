@@ -273,7 +273,10 @@ above 65533, matching the host and MorphOS builds, which is what libraries
 like flexi-streams and drakma require to load.  String representation stays
 adaptive (8-bit for Latin-1 text, UTF-32 only for strings that actually
 contain wider characters), so ASCII workloads cost the same as the default
-build.  The released binaries stay narrow (8-bit) to keep the 68020/8MB
+build. A string from `make-string` is the exception: it has to accept any
+character later, so it takes four bytes per character unless it is made with
+`:element-type 'base-char` (storing a character above 255 into such a one-byte
+string is a `type-error`).  The released binaries stay narrow (8-bit) to keep the 68020/8MB
 baseline lean — build with `WIDE=1` on big-RAM machines (Vampire, PiStorm)
 if you want the Quicklisp HTTP stack.
 

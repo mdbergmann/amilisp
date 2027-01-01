@@ -1616,7 +1616,7 @@ static CL_Obj read_expr_from(int ch)
                 cl_reader_error(CL_ERR_PARSE, "#P must be followed by a string");
                 return CL_NIL;
             }
-            path_str = read_string();
+            path_str = cl_string_to_bytes(read_string());
             {
                 CL_String *s = (CL_String *)CL_OBJ_TO_PTR(path_str);
                 return cl_parse_namestring(s->data, s->length);

@@ -10,6 +10,7 @@
  */
 
 #include "types.h"
+#include "error.h"
 
 /* Get string length (works for both base and wide strings) */
 static inline uint32_t cl_string_length(CL_Obj str)
@@ -40,7 +41,15 @@ static inline int cl_string_char_at(CL_Obj str, uint32_t idx)
     return (int)(unsigned char)((CL_String *)CL_OBJ_TO_PTR(str))->data[idx];
 }
 
-/* Set character at index (works for both types) */
+#ifdef CL_WIDE_STRINGS
+/* Signals the TYPE-ERROR for a character above #xFF going into a base
+ * string, whose storage has one byte per character. */
+CL_NORETURN void cl_string_store_too_wide(int ch);
+#endif
+
+/* Set character at index (works for both types).  A character that a base
+ * string cannot hold is a TYPE-ERROR, never a truncated store; code that
+ * builds a new string widens it instead (cl_string_put). */
 static inline void cl_string_set_char_at(CL_Obj str, uint32_t idx, int ch)
 {
 #ifdef CL_WIDE_STRINGS
@@ -54,8 +63,17 @@ static inline void cl_string_set_char_at(CL_Obj str, uint32_t idx, int ch)
         cl_vector_data((CL_Vector *)CL_OBJ_TO_PTR(str))[idx] = CL_MAKE_CHAR(ch);
         return;
     }
+#ifdef CL_WIDE_STRINGS
+    if ((uint32_t)ch > 0xFF)
+        cl_string_store_too_wide(ch);
+#endif
     ((CL_String *)CL_OBJ_TO_PTR(str))->data[idx] = (char)ch;
 }
+
+/* cl_string_set_char_at for a string under construction: returns STR, or a
+ * wide copy of it when STR is a base string and CH does not fit.  The copy
+ * ALLOCATES; the caller continues with the returned string. */
+CL_Obj cl_string_put(CL_Obj str, uint32_t idx, int ch);
 
 /* Check if string is a base string (TYPE_STRING) */
 static inline int cl_string_is_base(CL_Obj str)
@@ -82,6 +100,15 @@ CL_Obj cl_string_copy(CL_Obj str);
  * through CL_String->data emits UTF-32 code units as bytes.  Compiled
  * in all builds — without CL_WIDE_STRINGS it is a bounded copy. */
 uint32_t cl_string_to_utf8(CL_Obj str, char *buf, uint32_t buf_size);
+
+/* STR as the one-byte string that C code reads through CL_String->data: STR
+ * itself when it is one, a fresh UTF-8 copy of a wide string or a character
+ * vector (its bytes unchanged in a build without wide strings), and any other
+ * object as it is, for the caller's type check.  A builtin that hands a string
+ * to C passes its argument through here first, args[i] = ...(args[i]):
+ * testing CL_STRING_P alone refuses what MAKE-STRING returns.  Allocates
+ * (roots STR itself). */
+CL_Obj cl_string_to_bytes(CL_Obj str);
 
 /* Extract substring [start, end).
  * Allocates — may trigger GC. Caller must GC-protect inputs. */

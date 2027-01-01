@@ -2391,7 +2391,8 @@ including any dotted-list terminator (so the result is also dotted)."
    when the type does not denote a constructible sequence.  LENGTH is the
    declared length constraint (an integer) or NIL when unspecified or `*`.
    ELT-TYPE is the declared element type for a specialized :vector (e.g.
-   SINGLE-FLOAT from (VECTOR SINGLE-FLOAT)) or NIL for a general vector."
+   SINGLE-FLOAT from (VECTOR SINGLE-FLOAT)) or NIL for a general vector, and
+   for a :string the character type when it is not simply CHARACTER."
   ;; Resolve a class metaobject down to its proper name.
   (when (and (not (symbolp type)) (not (consp type))
              (typep type 'standard-class))
@@ -2403,9 +2404,10 @@ including any dotted-list terminator (so the result is also dotted)."
          ((string= n "LIST") (values :list nil))
          ((string= n "CONS") (values :cons nil))
          ((string= n "NULL") (values :null nil))
-         ((or (string= n "STRING") (string= n "SIMPLE-STRING")
-              (string= n "BASE-STRING") (string= n "SIMPLE-BASE-STRING"))
+         ((or (string= n "STRING") (string= n "SIMPLE-STRING"))
           (values :string nil))
+         ((or (string= n "BASE-STRING") (string= n "SIMPLE-BASE-STRING"))
+          (values :string nil 'base-char))
          ((or (string= n "BIT-VECTOR") (string= n "SIMPLE-BIT-VECTOR"))
           (values :bit-vector nil))
          ((or (string= n "VECTOR") (string= n "SIMPLE-VECTOR")
@@ -2418,20 +2420,21 @@ including any dotted-list terminator (so the result is also dotted)."
             (rest (cdr type)))
        (cond
          ((null hn) (values nil nil))
-         ((or (string= hn "STRING") (string= hn "SIMPLE-STRING")
-              (string= hn "BASE-STRING") (string= hn "SIMPLE-BASE-STRING"))
+         ((or (string= hn "STRING") (string= hn "SIMPLE-STRING"))
           (values :string (%seq-len-arg (and rest (car rest)))))
+         ((or (string= hn "BASE-STRING") (string= hn "SIMPLE-BASE-STRING"))
+          (values :string (%seq-len-arg (and rest (car rest))) 'base-char))
          ((or (string= hn "BIT-VECTOR") (string= hn "SIMPLE-BIT-VECTOR"))
           (values :bit-vector (%seq-len-arg (and rest (car rest)))))
          ((or (string= hn "VECTOR") (string= hn "SIMPLE-VECTOR"))
           (let ((elt (and rest (car rest)))
                 (len (%seq-len-arg (and rest (cdr rest) (cadr rest)))))
-            (cond ((%seq-elt-type-is-char elt) (values :string len))
+            (cond ((%seq-elt-type-is-char elt) (values :string len elt))
                   ((%seq-elt-type-is-bit elt)  (values :bit-vector len))
                   (t (values :vector len (and elt (not (eq elt '*)) elt))))))
          ((or (string= hn "ARRAY") (string= hn "SIMPLE-ARRAY"))
           (let ((elt (and rest (car rest))))
-            (cond ((%seq-elt-type-is-char elt) (values :string nil))
+            (cond ((%seq-elt-type-is-char elt) (values :string nil elt))
                   ((%seq-elt-type-is-bit elt)  (values :bit-vector nil))
                   (t (values :vector nil (and elt (not (eq elt '*)) elt))))))
          (t (values nil nil)))))
@@ -2456,8 +2459,8 @@ including any dotted-list terminator (so the result is also dotted)."
          (error 'type-error :datum size :expected-type type))
        nil)
       (:string
-       (if ie-p (make-string size :initial-element initial-element)
-           (make-string size)))
+       (make-string size :element-type (or elt 'character)
+                         :initial-element (if ie-p initial-element #\Space)))
       (:bit-vector
        (make-array size :element-type 'bit
                         :initial-element (if ie-p initial-element 0)))

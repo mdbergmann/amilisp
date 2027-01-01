@@ -76,7 +76,7 @@ all rejected with a diagnostic rather than silently corrupting memory.
 
 | Signature | Kind | Description |
 |-----------|------|-------------|
-| `(foreign-string string)` | function | Copy a Lisp string into a freshly allocated C string: a base string byte for byte, a general `character` string (a file read as UTF-8, `(make-string n :element-type 'character)`) as UTF-8 |
+| `(foreign-string string)` | function | Copy a Lisp string into a freshly allocated C string: a base string byte for byte, a general `character` string (a file read as UTF-8, `(make-string n)`) as UTF-8; a buffer of raw bytes is `(make-string n :element-type 'base-char)` |
 | `(foreign-to-string pointer &optional max-len)` | function | Read a NUL-terminated C string into a Lisp string: up to its NUL, or at most `max-len` bytes when given |
 
 ## Calls, callbacks, libraries (host)

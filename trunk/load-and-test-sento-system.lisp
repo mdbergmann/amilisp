@@ -1,6 +1,5 @@
-;; Load and test Sento via asdf:test-system (matches the documented
-;; baseline of 511/513 passing — the 2 fails are timing-flaky
-;; ACTOR-OF--LIMIT-QUEUE-SIZE cases).
+;; Load and test Sento via asdf:test-system.  Every check has to pass:
+;; `make host-cold-test` fails on the first one that does not.
 ;;
 ;; Sibling script `load-and-test-sento.lisp` runs suites one-by-one
 ;; with a custom runner; this one delegates to the system definition
