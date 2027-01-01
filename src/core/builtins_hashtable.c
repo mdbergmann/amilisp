@@ -216,7 +216,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
 {
     /* For eq: hash by identity */
     if (test == CL_HT_TEST_EQ)
-        return hash_mix(obj);
+        return hash_mix(CL_OBJ_HASH32(obj));
 
     /* For eql: bignums, ratios, floats, and complex need value-based hash */
     if (test == CL_HT_TEST_EQL) {
@@ -237,7 +237,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
             conv.d = ((CL_DoubleFloat *)CL_OBJ_TO_PTR(obj))->value;
             return (conv.u[0] ^ conv.u[1]) * 2654435761u;
         }
-        return hash_mix(obj);
+        return hash_mix(CL_OBJ_HASH32(obj));
     }
 
     /* For equal/equalp: structural hash */
@@ -245,7 +245,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
     /* EQUALP compares numbers with =, across types. */
     if (test == CL_HT_TEST_EQUALP && CL_NUMBER_P(obj))
         return hash_mix(cl_numeric_key_hash(obj));
-    if (CL_FIXNUM_P(obj)) return hash_mix(obj);
+    if (CL_FIXNUM_P(obj)) return hash_mix(CL_OBJ_HASH32(obj));
     if (CL_CHAR_P(obj)) {
         if (test == CL_HT_TEST_EQUALP) {
             /* Case-insensitive char hash */
@@ -325,7 +325,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
         if (type == TYPE_BIT_VECTOR)
             return hash_bit_vector_content(obj);
         if (type == TYPE_SYMBOL)
-            return hash_mix(obj);
+            return hash_mix(CL_OBJ_HASH32(obj));
         if (type == TYPE_CONS) {
             uint32_t h = 1;
             while (CL_CONS_P(obj) && *budget > 0) {
@@ -352,7 +352,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
          * a standard class is hashed by identity, its slots may change). */
         if (test == CL_HT_TEST_EQUALP && CL_STRUCTURE_OBJECT_P(obj)) {
             CL_Struct *st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
-            uint32_t h = hash_mix(st->type_desc), i;
+            uint32_t h = hash_mix(CL_OBJ_HASH32(st->type_desc)), i;
             for (i = 0; i < st->n_slots && *budget > 0; i++) {
                 (*budget)--;
                 h = h * 31u + hash_node(st->slots[i], test, budget);
@@ -362,7 +362,7 @@ static uint32_t hash_node(CL_Obj obj, uint32_t test, int *budget)
     }
 
     /* Fallback: identity hash */
-    return hash_mix(obj);
+    return hash_mix(CL_OBJ_HASH32(obj));
 }
 
 /* Public wrapper so the GC (mem.c) can recompute a key's hash with the table's
@@ -1115,7 +1115,7 @@ static CL_Obj bi_hash_table_size(CL_Obj *args, int n)
     CL_Hashtable *ht;
     CL_UNUSED(n);
     ht = require_hash_table(args[0], "HASH-TABLE-SIZE");
-    return CL_MAKE_FIXNUM((int32_t)ht->bucket_count);
+    return CL_MAKE_FIXNUM((CL_Fix)ht->bucket_count);
 }
 
 /* CLHS: HASH-TABLE-TEST — returns the test as a symbol for the four
@@ -1230,7 +1230,7 @@ static CL_Obj bi_sxhash(CL_Obj *args, int n)
     (void)n;
     uint32_t h = hash_obj(args[0], CL_HT_TEST_EQUAL);
     /* Return as non-negative fixnum (mask to 30 bits) */
-    return CL_MAKE_FIXNUM((int32_t)(h & 0x3FFFFFFFu));
+    return CL_MAKE_FIXNUM((CL_Fix)(h & 0x3FFFFFFFu));
 }
 
 /* AMILISP::%HASH-TABLE-BUCKET-STATS table => (values bucket-count
@@ -1258,9 +1258,9 @@ static CL_Obj bi_hash_table_bucket_stats(CL_Obj *args, int n)
     }
     ht_sync_leave(locked);
     cl_mv_count = 3;
-    cl_mv_values[0] = CL_MAKE_FIXNUM((int32_t)nb);
-    cl_mv_values[1] = CL_MAKE_FIXNUM((int32_t)used);
-    cl_mv_values[2] = CL_MAKE_FIXNUM((int32_t)longest);
+    cl_mv_values[0] = CL_MAKE_FIXNUM((CL_Fix)nb);
+    cl_mv_values[1] = CL_MAKE_FIXNUM((CL_Fix)used);
+    cl_mv_values[2] = CL_MAKE_FIXNUM((CL_Fix)longest);
     return cl_mv_values[0];
 }
 

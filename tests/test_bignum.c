@@ -268,7 +268,7 @@ TEST(mul_bignum_by_fixnum)
     /* (* bignum fixnum) takes a single-pass path of its own; the limb loop
        steps 4, 2 and 1 limbs at a time on 64-bit hosts, so cover every
        operand length modulo 4, both operand orders, all sign combinations
-       and the largest fixnum magnitudes.  Expected values from exact
+       and the largest 31-bit magnitudes.  Expected values from exact
        integer arithmetic (Python). */
     ASSERT_STR_EQ(eval_print("(* (expt 2 100) -3)"),
                   "-3802951800684688204490109616128");
@@ -278,23 +278,23 @@ TEST(mul_bignum_by_fixnum)
                   "1208907372870555465089025");
     ASSERT_STR_EQ(eval_print("(* 65536 (1- (expt 2 64)))"),
                   "1208925819614629174640640");
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 64)) most-negative-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 64)) -1073741824)"),
                   "-19807040628566084397312245760");
     ASSERT_STR_EQ(eval_print("(* (+ (expt 2 79) 12345) 46341)"),
                   "28011415703380765293101530653");
-    /* All-ones operands of 3..9 limbs times MOST-POSITIVE-FIXNUM: every
+    /* All-ones operands of 3..9 limbs times 2^30-1: every
        limb carries. */
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 48)) most-positive-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 48)) 1073741823)"),
                   "302231454622181243224065");
-    ASSERT_STR_EQ(eval_print("(* most-positive-fixnum (1- (expt 2 64)))"),
+    ASSERT_STR_EQ(eval_print("(* 1073741823 (1- (expt 2 64)))"),
                   "19807040610119340323602694145");
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 80)) most-positive-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 80)) 1073741823)"),
                   "1298074213424781087517993833857025");
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 96)) most-positive-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 96)) 1073741823)"),
                   "85070591651006453351579314263324360705");
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 112)) most-positive-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 112)) 1073741823)"),
                   "5575186294440358926849101939631592973533185");
-    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 144)) most-positive-fixnum)"),
+    ASSERT_STR_EQ(eval_print("(* (1- (expt 2 144)) 1073741823)"),
                   "23945242803728768213318549157687862721394436204396545");
     /* Identities: zero, one (same object), minus one */
     ASSERT_STR_EQ(eval_print("(* (expt 2 100) 0)"), "0");
@@ -302,7 +302,8 @@ TEST(mul_bignum_by_fixnum)
     ASSERT_STR_EQ(eval_print("(let ((b (expt 2 100))) (eq b (* b 1)))"), "T");
     ASSERT_STR_EQ(eval_print("(* -1 (expt 2 100))"),
                   "-1267650600228229401496703205376");
-    /* 2^30 is a bignum, -2^30 is MOST-NEGATIVE-FIXNUM: result must demote */
+    /* 2^30 is a bignum and -2^30 a fixnum in the 32-bit layout: the
+       result must demote */
     ASSERT_STR_EQ(eval_print("(let ((r (* 1073741824 -1)))"
                              "  (list r (typep r 'fixnum)))"),
                   "(-1073741824 T)");
@@ -314,9 +315,9 @@ TEST(mul_bignum_by_fixnum)
                              "  (setq r (* (1+ i) r))) (mod r 1000003))"),
                   "864722");
     /* Operand past the general path's 256-limb stack buffers */
-    ASSERT_STR_EQ(eval_print("(mod (* (1- (expt 2 4000)) most-positive-fixnum)"
+    ASSERT_STR_EQ(eval_print("(mod (* (1- (expt 2 4000)) 1073741823)"
                              "     1000003)"), "890373");
-    ASSERT_STR_EQ(eval_print("(mod (* most-negative-fixnum (1- (expt 2 4000)))"
+    ASSERT_STR_EQ(eval_print("(mod (* -1073741824 (1- (expt 2 4000)))"
                              "     1000003)"), "412080");
 }
 
@@ -597,33 +598,43 @@ TEST(numberp_integerp)
  * MOST-POSITIVE-FIXNUM / MOST-NEGATIVE-FIXNUM
  * ================================================================ */
 
+#ifdef CL_OBJ64
+#define FIX_MAX_STR  "4611686018427387903"
+#define FIX_MAX1_STR "4611686018427387904"
+#define FIX_MAX2_STR "4611686018427387905"
+#else
+#define FIX_MAX_STR  "1073741823"
+#define FIX_MAX1_STR "1073741824"
+#define FIX_MAX2_STR "1073741825"
+#endif
+
 TEST(fixnum_constants)
 {
-    ASSERT_STR_EQ(eval_print("most-positive-fixnum"), "1073741823");
-    ASSERT_STR_EQ(eval_print("most-negative-fixnum"), "-1073741824");
+    ASSERT_STR_EQ(eval_print("most-positive-fixnum"), FIX_MAX_STR);
+    ASSERT_STR_EQ(eval_print("most-negative-fixnum"), "-" FIX_MAX1_STR);
 }
 
 TEST(fixnum_boundary_add)
 {
-    ASSERT_STR_EQ(eval_print("(+ most-positive-fixnum 1)"), "1073741824");
+    ASSERT_STR_EQ(eval_print("(+ most-positive-fixnum 1)"), FIX_MAX1_STR);
 }
 
 /* The one fixnum quotient that is not a fixnum (it wrapped to
  * MOST-NEGATIVE-FIXNUM until 2027-01). */
 TEST(fixnum_min_divided_by_minus_one)
 {
-    ASSERT_STR_EQ(eval_print("(truncate most-negative-fixnum -1)"), "1073741824");
-    ASSERT_STR_EQ(eval_print("(floor most-negative-fixnum -1)"), "1073741824");
+    ASSERT_STR_EQ(eval_print("(truncate most-negative-fixnum -1)"), FIX_MAX1_STR);
+    ASSERT_STR_EQ(eval_print("(floor most-negative-fixnum -1)"), FIX_MAX1_STR);
     ASSERT_STR_EQ(eval_print("(multiple-value-list (round most-negative-fixnum -1))"),
-                  "(1073741824 0)");
-    ASSERT_STR_EQ(eval_print("(/ most-negative-fixnum -1)"), "1073741824");
+                  "(" FIX_MAX1_STR " 0)");
+    ASSERT_STR_EQ(eval_print("(/ most-negative-fixnum -1)"), FIX_MAX1_STR);
     ASSERT_STR_EQ(eval_print("(list (mod most-negative-fixnum -1) (rem most-negative-fixnum -1))"),
                   "(0 0)");
 }
 
 TEST(fixnum_boundary_sub)
 {
-    ASSERT_STR_EQ(eval_print("(- most-negative-fixnum 1)"), "-1073741825");
+    ASSERT_STR_EQ(eval_print("(- most-negative-fixnum 1)"), "-" FIX_MAX2_STR);
 }
 
 /* ================================================================
@@ -741,9 +752,15 @@ TEST(multi_arg_mul)
 
 TEST(c_bignum_from_int32)
 {
-    CL_Obj obj = cl_bignum_from_int32(CL_FIXNUM_MAX + 1);
+    CL_Obj obj = cl_bignum_from_int32(0x40000000);
+#ifdef CL_OBJ64
+    ASSERT(obj == CL_MAKE_FIXNUM(0x40000000));
+#else
     ASSERT(CL_BIGNUM_P(obj));
-    ASSERT(cl_arith_compare(obj, CL_MAKE_FIXNUM(CL_FIXNUM_MAX)) > 0);
+#endif
+    ASSERT(cl_arith_compare(obj, CL_MAKE_FIXNUM(0x3FFFFFFF)) > 0);
+    ASSERT(cl_arith_compare(cl_bignum_from_int32(INT32_MIN),
+                            CL_MAKE_FIXNUM(-0x40000000)) < 0);
 }
 
 TEST(c_bignum_normalize_to_fixnum)
@@ -759,8 +776,10 @@ TEST(c_bignum_normalize_to_fixnum)
 TEST(c_bignum_equal)
 {
     CL_Obj a, b;
-    a = cl_arith_mul(CL_MAKE_FIXNUM(1000000), CL_MAKE_FIXNUM(1000000));
-    b = cl_arith_mul(CL_MAKE_FIXNUM(1000000), CL_MAKE_FIXNUM(1000000));
+    a = cl_arith_ash(CL_MAKE_FIXNUM(1000000), CL_MAKE_FIXNUM(60));
+    CL_GC_PROTECT(a);
+    b = cl_arith_ash(CL_MAKE_FIXNUM(1000000), CL_MAKE_FIXNUM(60));
+    CL_GC_UNPROTECT(1);
     ASSERT(cl_bignum_equal(a, b));
 }
 

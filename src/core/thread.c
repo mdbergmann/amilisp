@@ -935,6 +935,12 @@ void cl_set_symbol_value(CL_Obj sym, CL_Obj val)
     ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->value = val;
 }
 
+#ifdef CL_OBJ64
+#define CAS_OBJ platform_atomic_cas64
+#else
+#define CAS_OBJ platform_atomic_cas
+#endif
+
 /* Compare-and-swap on one CL_Obj cell — the primitive behind
  * MP:COMPARE-AND-SWAP.  Returns the value the cell held when the CAS was
  * decided: OLD when the swap happened, the other content when it did not
@@ -953,7 +959,7 @@ CL_Obj cl_cas_cell(volatile CL_Obj *cell, CL_Obj old, CL_Obj new_val)
     for (;;) {
         CL_Obj seen = *cell;
         if (seen != old) return seen;
-        if (platform_atomic_cas(cell, old, new_val)) return old;
+        if (CAS_OBJ(cell, old, new_val)) return old;
     }
 }
 

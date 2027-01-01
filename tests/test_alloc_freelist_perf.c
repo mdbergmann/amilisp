@@ -101,7 +101,7 @@ static void fill_bump_to_gap(uint32_t gap)
          * always fits and never triggers a GC (a GC here would compact away the
          * dead junk blocks we are trying to keep on the free list).  Remaining
          * halves each iteration, converging to < gap. */
-        elems = (remaining / 2) / 4;
+        elems = (remaining / 2) / (uint32_t)sizeof(CL_Obj);
         if (elems < 1) elems = 1;
         sprintf(buf, "(push (make-array %u) *fill*)", (unsigned)elems);
         cl_eval_string(buf);
@@ -131,7 +131,12 @@ TEST(freelist_walk_is_bounded_under_fragmentation)
      * every tiny block.  Without a deep fit the unbounded walk would itself
      * fail and compact — the pathology needs allocations to keep *succeeding*
      * via long walks. */
-    cl_eval_string("(defparameter *v* (make-array 200000))");   /* ~800 KB */
+    {                                                           /* ~800 KB */
+        char buf[64];
+        sprintf(buf, "(defparameter *v* (make-array %u))",
+                800000u / (unsigned)sizeof(CL_Obj));
+        cl_eval_string(buf);
+    }
 
     /* Fragment the heap: build two interleaved lists, then drop one.  Each
      * dropped pair ends up isolated between live pairs, so a sweep cannot
@@ -185,7 +190,7 @@ TEST(freelist_walk_is_bounded_under_fragmentation)
          * compaction.  Fixed code: the bounded probe misses, compaction resets
          * the bump pointer, and allocation returns to O(1). */
         sprintf(buf, "(dotimes (i 500) (make-array %u))",
-                (unsigned)(req_bytes / 4));
+                (unsigned)(req_bytes / sizeof(CL_Obj)));
         cl_eval_string(buf);
     }
 

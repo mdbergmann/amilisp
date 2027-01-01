@@ -141,6 +141,8 @@ static void image_fingerprint(uint8_t out[CL_IMAGE_FPRINT_LEN])
     h1 = fnv1a64_u32(h1, CL_FASL_VERSION);
     h1 = fnv1a64_u32(h1, CL_IMAGE_VERSION);
 
+    /* The struct sizes differ between the two object words too, so an
+     * image of the other layout is refused here. */
     h2 = fnv1a64_u32(h2, (uint32_t)sizeof(CL_Cons));
     h2 = fnv1a64_u32(h2, (uint32_t)sizeof(CL_Symbol));
     h2 = fnv1a64_u32(h2, (uint32_t)sizeof(CL_String));
@@ -771,12 +773,12 @@ static int image_write_file(const char *path, int exe, uint32_t exe_heap)
 
     /* --- Section 1: ROOTS --- */
     for (i = 0; i < image_boot_roots; i++) {
-        uint32_t v = cl_gc_global_root_get(i);
-        iw_bytes(&w, &v, 4);
+        CL_Obj v = cl_gc_global_root_get(i);
+        iw_bytes(&w, &v, sizeof(v));
     }
     for (i = 0; i < N_IMAGE_NAMED_ROOTS; i++) {
-        uint32_t v = *image_named_root(i);
-        iw_bytes(&w, &v, 4);
+        CL_Obj v = *image_named_root(i);
+        iw_bytes(&w, &v, sizeof(v));
     }
 
     /* --- Section 2: READTABLES --- */
@@ -786,12 +788,12 @@ static int image_write_file(const char *path, int exe, uint32_t exe_heap)
 
     /* --- Section 3: THREAD0 --- */
     {
-        uint32_t v = mt->current_package;
-        uint32_t wobj = cl_main_thread_lisp_obj();
+        CL_Obj v = mt->current_package;
+        CL_Obj wobj = cl_main_thread_lisp_obj();
         uint32_t n_tlv = 0;
         int ti;
-        iw_bytes(&w, &v, 4);
-        iw_bytes(&w, &wobj, 4);
+        iw_bytes(&w, &v, sizeof(v));
+        iw_bytes(&w, &wobj, sizeof(wobj));
         for (ti = 0; ti < CL_TLV_TABLE_SIZE; ti++) {
             CL_Obj s = mt->tlv_table[ti].symbol;
             if (s != CL_NIL && s != CL_UNBOUND) n_tlv++;
@@ -800,9 +802,9 @@ static int image_write_file(const char *path, int exe, uint32_t exe_heap)
         for (ti = 0; ti < CL_TLV_TABLE_SIZE; ti++) {
             CL_Obj s = mt->tlv_table[ti].symbol;
             if (s != CL_NIL && s != CL_UNBOUND) {
-                uint32_t sv = s, vv = mt->tlv_table[ti].value;
-                iw_bytes(&w, &sv, 4);
-                iw_bytes(&w, &vv, 4);
+                CL_Obj vv = mt->tlv_table[ti].value;
+                iw_bytes(&w, &s, sizeof(s));
+                iw_bytes(&w, &vv, sizeof(vv));
             }
         }
     }
@@ -1455,7 +1457,7 @@ int cl_image_restore_staged(void)
     r.error = 0;
 
     /* Section 1: ROOTS */
-    roots_sec = ir_ptr(&r, h->n_roots * 4u);
+    roots_sec = ir_ptr(&r, h->n_roots * (uint32_t)sizeof(CL_Obj));
 
     /* Section 2: READTABLES */
     rt_mask = ir_u32(&r);
@@ -1478,14 +1480,14 @@ int cl_image_restore_staged(void)
     }
 
     /* Section 3: THREAD0 */
-    ir_bytes(&r, &th_package, 4);
-    ir_bytes(&r, &th_wrapper, 4);
+    ir_bytes(&r, &th_package, sizeof(CL_Obj));
+    ir_bytes(&r, &th_wrapper, sizeof(CL_Obj));
     th_ntlv = ir_u32(&r);
     if (th_ntlv > CL_TLV_TABLE_SIZE) {
         platform_write_string("; --image: corrupt THREAD0 section\n");
         return -1;
     }
-    tlv_sec = ir_ptr(&r, th_ntlv * 8u);
+    tlv_sec = ir_ptr(&r, th_ntlv * 2u * (uint32_t)sizeof(CL_Obj));
 
     /* Section 4: SOURCES — bounds only; interned once the heap is ours. */
     n_sources = ir_u32(&r);
@@ -1547,12 +1549,13 @@ int cl_image_restore_staged(void)
     /* Roots: registered globals by index, then the named shared tables. */
     for (i = 0; i < h->boot_roots; i++) {
         CL_Obj v;
-        memcpy(&v, roots_sec + i * 4u, 4);
+        memcpy(&v, roots_sec + i * sizeof(CL_Obj), sizeof(CL_Obj));
         cl_gc_global_root_set((int)i, v);
     }
     for (i = 0; i < N_IMAGE_NAMED_ROOTS; i++) {
         CL_Obj v;
-        memcpy(&v, roots_sec + (h->boot_roots + i) * 4u, 4);
+        memcpy(&v, roots_sec + (h->boot_roots + i) * sizeof(CL_Obj),
+               sizeof(CL_Obj));
         *image_named_root((int)i) = v;
     }
     cl_compiler_indexes_gc_invalidate();   /* hash indexes over those tables */
@@ -1566,8 +1569,8 @@ int cl_image_restore_staged(void)
     mt->current_package = th_package;
     for (i = 0; i < th_ntlv; i++) {
         CL_Obj s, v;
-        memcpy(&s, tlv_sec + i * 8u, 4);
-        memcpy(&v, tlv_sec + i * 8u + 4, 4);
+        memcpy(&s, tlv_sec + i * 2u * sizeof(CL_Obj), sizeof(CL_Obj));
+        memcpy(&v, tlv_sec + (i * 2u + 1u) * sizeof(CL_Obj), sizeof(CL_Obj));
         cl_tlv_set(mt, s, v);
     }
     *cl_main_thread_lisp_obj_ptr() = th_wrapper;
@@ -2021,7 +2024,7 @@ static CL_Obj bi_save_image(CL_Obj *args, int nargs)
                     cl_error(CL_ERR_TYPE,
                              "SAVE-IMAGE: :HEAP-SIZE must be a positive "
                              "number of bytes, e.g. (* 16 1024 1024)");
-                heap = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
+                heap = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
                 heap_given = 1;
             }
         } else

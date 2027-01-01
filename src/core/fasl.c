@@ -4,6 +4,7 @@
 #include "package.h"
 #include "error.h"
 #include "float.h"
+#include "bignum.h"
 #include "vm.h"
 #include "compiler.h"
 #include "thread.h"
@@ -1112,6 +1113,20 @@ const char *cl_fasl_nonportable_detail(const CL_FaslWriter *w)
     return w->nonportable_detail;
 }
 
+#ifdef CL_OBJ64
+/* A fixnum beyond 31 bits, in the FASL_TAG_BIGNUM encoding. */
+static void fasl_write_wide_fixnum(CL_FaslWriter *w, CL_Fix v)
+{
+    CL_UFix mag = (CL_UFix)(v < 0 ? -v : v);
+    uint32_t n = mag >> 48 ? 4 : mag >> 32 ? 3 : 2;
+    cl_fasl_write_u8(w, FASL_TAG_BIGNUM);
+    cl_fasl_write_u8(w, v < 0 ? 1 : 0);
+    cl_fasl_write_u32(w, n);
+    for (; n > 0; n--, mag >>= 16)
+        cl_fasl_write_u16(w, (uint16_t)(mag & 0xFFFF));
+}
+#endif
+
 static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
 {
     /* Cache frame fields locally — push() may reallocate s->frames. */
@@ -1131,18 +1146,27 @@ static int fasl_ser_step(CL_FaslWriter *w, FaslSerStack *s)
         if (obj == CL_T)      { cl_fasl_write_u8(w, FASL_TAG_T);       return 1; }
         if (obj == CL_UNBOUND){ cl_fasl_write_u8(w, FASL_TAG_UNBOUND); return 1; }
         if (CL_FIXNUM_P(obj)) {
+#ifdef CL_OBJ64
+            /* The tag is a 31-bit fixnum's; a wider one is a bignum to the
+             * 32-bit layout, and is written as one. */
+            if (CL_FIXNUM_VAL(obj) > 0x3FFFFFFF ||
+                CL_FIXNUM_VAL(obj) < -0x40000000) {
+                fasl_write_wide_fixnum(w, CL_FIXNUM_VAL(obj));
+                return 1;
+            }
+#endif
             cl_fasl_write_u8(w, FASL_TAG_FIXNUM);
-            cl_fasl_write_u32(w, obj);
+            cl_fasl_write_u32(w, (uint32_t)obj);
             return 1;
         }
         if (CL_CHAR_P(obj)) {
             cl_fasl_write_u8(w, FASL_TAG_CHARACTER);
-            cl_fasl_write_u32(w, obj);
+            cl_fasl_write_u32(w, (uint32_t)obj);
             return 1;
         }
         if (!CL_HEAP_P(obj)) {
             cl_fasl_write_u8(w, FASL_TAG_FIXNUM);
-            cl_fasl_write_u32(w, obj);
+            cl_fasl_write_u32(w, (uint32_t)obj);
             return 1;
         }
 
@@ -2638,8 +2662,15 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
     case FASL_TAG_UNBOUND:
         return CL_UNBOUND;
 
-    case FASL_TAG_FIXNUM:
+    case FASL_TAG_FIXNUM: {
+#ifdef CL_OBJ64
+        uint32_t word = cl_fasl_read_u32(r);
+        /* Sign-extend a fixnum; the tag also carries odd immediates. */
+        return (word & CL_TAG_FIXNUM) ? (CL_Obj)(int64_t)(int32_t)word : word;
+#else
         return cl_fasl_read_u32(r);
+#endif
+    }
 
     case FASL_TAG_CHARACTER:
         return cl_fasl_read_u32(r);
@@ -2968,7 +2999,11 @@ CL_Obj cl_fasl_deserialize_obj(CL_FaslReader *r)
         bn = (CL_Bignum *)CL_OBJ_TO_PTR(result);
         for (i = 0; i < n_limbs; i++)
             bn->limbs[i] = cl_fasl_read_u16(r);
+#ifdef CL_OBJ64
+        return cl_bignum_normalize(result);
+#else
         return result;
+#endif
     }
 
     case FASL_TAG_VECTOR: {

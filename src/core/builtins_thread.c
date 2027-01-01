@@ -1998,7 +1998,7 @@ static CL_Obj bi_stop_workers(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) < 0)
         cl_error(CL_ERR_TYPE, "MP::%%STOP-WORKERS: TIMEOUT-MS must be a "
                  "non-negative fixnum");
-    return CL_MAKE_FIXNUM((int32_t)cl_thread_stop_workers(
+    return CL_MAKE_FIXNUM((CL_Fix)cl_thread_stop_workers(
                               (uint32_t)CL_FIXNUM_INT32(args[0])));
 }
 
@@ -2044,7 +2044,7 @@ static CL_Obj bi_condvar_waiters(CL_Obj *args, int n)
     if (!CL_CONDVAR_P(args[0]))
         cl_error(CL_ERR_TYPE,
                  "MP::%%CONDVAR-WAITERS: argument must be a condition-variable");
-    return CL_MAKE_FIXNUM((int32_t)((CL_CondVar *)CL_OBJ_TO_PTR(args[0]))->waiters);
+    return CL_MAKE_FIXNUM((CL_Fix)((CL_CondVar *)CL_OBJ_TO_PTR(args[0]))->waiters);
 }
 
 /* (mp::%os-thread-count) -> fixnum
@@ -2054,7 +2054,7 @@ static CL_Obj bi_condvar_waiters(CL_Obj *args, int n)
 static CL_Obj bi_os_thread_count(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)platform_thread_live_count());
+    return CL_MAKE_FIXNUM((CL_Fix)platform_thread_live_count());
 }
 
 /* (mp::%drain-os-threads keep timeout-ms) -> fixnum
@@ -2073,7 +2073,7 @@ static CL_Obj bi_drain_os_threads(CL_Obj *args, int n)
     cl_gc_enter_safe_region();
     left = platform_thread_drain(&keep, (uint32_t)CL_FIXNUM_INT32(args[1]));
     cl_gc_leave_safe_region();
-    return CL_MAKE_FIXNUM((int32_t)left);
+    return CL_MAKE_FIXNUM((CL_Fix)left);
 }
 
 /* (mp::%set-thread-exit-delay ms) -> previous ms
@@ -2086,7 +2086,7 @@ static CL_Obj bi_set_thread_exit_delay(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) < 0)
         cl_error(CL_ERR_TYPE, "MP::%%SET-THREAD-EXIT-DELAY: MS must be a "
                  "non-negative fixnum");
-    return CL_MAKE_FIXNUM((int32_t)platform_thread_set_exit_delay(
+    return CL_MAKE_FIXNUM((CL_Fix)platform_thread_set_exit_delay(
                               (uint32_t)CL_FIXNUM_INT32(args[0])));
 }
 

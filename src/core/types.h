@@ -135,11 +135,16 @@ extern const char cl_version_build[];   /* see CL_VERSION_STRING_BUILD */
  * 32-bit arena offset in both layouts.  CL_OBJ64 is for 64-bit hosts only;
  * without it CL_Fix is int32_t and costs the 68020 nothing. */
 #ifdef CL_OBJ64
+#if defined(JIT_M68K) || defined(JIT_A64)
+#error "CL_OBJ64 has no JIT backend yet (specs/obj64.md, step 3)"
+#endif
 typedef uint64_t CL_Obj;
 typedef int64_t  CL_Fix;
+typedef uint64_t CL_UFix;     /* a fixnum's magnitude */
 #else
 typedef uint32_t CL_Obj;
 typedef int32_t  CL_Fix;
+typedef uint32_t CL_UFix;
 #endif
 
 /* Arena base pointer — needed for offset↔pointer conversion */
@@ -176,10 +181,29 @@ static inline int32_t cl_fix_saturate32(CL_Fix v)
 #ifdef CL_OBJ64
 #define CL_FIXNUM_MAX  ((CL_Fix)INT64_C(0x3FFFFFFFFFFFFFFF))
 #define CL_FIXNUM_MIN  (-CL_FIXNUM_MAX - 1)
+#define CL_FIXNUM_BITS 63                      /* sign included */
+/* (double)CL_FIXNUM_MAX rounds up to 2^62, which is not a fixnum. */
+#define CL_DOUBLE_IN_FIXNUM_RANGE(d) \
+    ((d) >= (double)CL_FIXNUM_MIN && (d) < -(double)CL_FIXNUM_MIN)
+/* printf conversion and argument for a CL_Fix */
+#define CL_PRI_FIX     "lld"
+#define CL_FIX_ARG(v)  ((long long)(v))
+/* A 32-bit hash input.  The plain word for a heap reference, a character and
+ * a small non-negative fixnum; the upper half of any other fixnum counts. */
+#define CL_OBJ_HASH32(obj) \
+    ((uint32_t)(obj) ^ (uint32_t)((uint32_t)((obj) >> 32) * 2654435761u))
 #else
 #define CL_FIXNUM_MAX  ((int32_t)0x3FFFFFFF)   /*  1073741823 */
 #define CL_FIXNUM_MIN  ((int32_t)0xC0000000)   /* -1073741824 */
+#define CL_FIXNUM_BITS 31
+#define CL_DOUBLE_IN_FIXNUM_RANGE(d) \
+    ((d) >= (double)CL_FIXNUM_MIN && (d) <= (double)CL_FIXNUM_MAX)
+#define CL_PRI_FIX     "ld"
+#define CL_FIX_ARG(v)  ((long)(v))
+#define CL_OBJ_HASH32(obj)  (obj)
 #endif
+/* The magnitude of CL_FIXNUM_MIN, one more than the largest fixnum. */
+#define CL_FIXNUM_MIN_MAG  ((CL_UFix)CL_FIXNUM_MAX + 1u)
 
 /* --- Character (24-bit value, tag byte 0x0A) --- */
 
@@ -202,14 +226,27 @@ static inline int32_t cl_fix_saturate32(CL_Fix v)
 /*
  * Header word layout: [type:8][gc_mark:1][size:23]
  * size = total allocation size in bytes (including header)
+ *
+ * CL_OBJ64 widens the word (the slots behind it are 8-byte aligned, so most
+ * objects had the padding anyway): [0:24][type:8][gc_mark:1][size:31].  The
+ * mark stays in the low half so that a mark test survives a conversion to
+ * int; 31 size bits keep `offset + size` sums of a <= 2 GB arena in range.
  */
 
+#ifdef CL_OBJ64
+typedef uint64_t CL_HdrWord;
+#define CL_HDR_TYPE_SHIFT   32
+#define CL_HDR_MARK_BIT     ((CL_HdrWord)1u << 31)
+#define CL_HDR_SIZE_MASK    0x7FFFFFFFu
+#else
+typedef uint32_t CL_HdrWord;
 #define CL_HDR_TYPE_SHIFT   24
 #define CL_HDR_MARK_BIT     (1u << 23)
 #define CL_HDR_SIZE_MASK    0x007FFFFFu
+#endif
 
 typedef struct {
-    uint32_t header;
+    CL_HdrWord header;
 } CL_Header;
 
 /* Heap object type tags */
@@ -273,15 +310,19 @@ enum CL_ObjType {
 
 /* Header access macros */
 #define CL_HDR(ptr)         (((CL_Header *)(ptr))->header)
-#define CL_HDR_TYPE(ptr)    ((CL_HDR(ptr) >> CL_HDR_TYPE_SHIFT) & 0xFF)
-#define CL_HDR_SIZE(ptr)    (CL_HDR(ptr) & CL_HDR_SIZE_MASK)
+#define CL_HDR_WORD_TYPE(w) ((uint32_t)((w) >> CL_HDR_TYPE_SHIFT) & 0xFF)
+#define CL_HDR_TYPE(ptr)    CL_HDR_WORD_TYPE(CL_HDR(ptr))
+#define CL_HDR_SIZE(ptr)    ((uint32_t)CL_HDR(ptr) & CL_HDR_SIZE_MASK)
 #define CL_HDR_MARKED(ptr)  (CL_HDR(ptr) & CL_HDR_MARK_BIT)
 
 #define CL_HDR_SET_MARK(ptr)   (CL_HDR(ptr) |= CL_HDR_MARK_BIT)
 #define CL_HDR_CLR_MARK(ptr)   (CL_HDR(ptr) &= ~CL_HDR_MARK_BIT)
 
 #define CL_MAKE_HDR(type, size) \
-    (((uint32_t)(type) << CL_HDR_TYPE_SHIFT) | ((uint32_t)(size) & CL_HDR_SIZE_MASK))
+    (((CL_HdrWord)(type) << CL_HDR_TYPE_SHIFT) | ((uint32_t)(size) & CL_HDR_SIZE_MASK))
+/* The header of a dead block (CL_TYPE_DEAD); size <= CL_HDR_SIZE_MASK. */
+#define CL_MAKE_DEAD_HDR(size) \
+    (((CL_HdrWord)CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | (size))
 
 /* Array size/rank bounds used by MAKE-ARRAY's dimension checks.  These must
  * track the Lisp-visible ARRAY-DIMENSION-LIMIT / ARRAY-TOTAL-SIZE-LIMIT
@@ -293,8 +334,13 @@ enum CL_ObjType {
  * implementation restriction, deliberately not tied to ARRAY-RANK-LIMIT
  * (256 in bignum.c), since CLHS permits make-array to impose additional
  * limits below array-rank-limit as long as it signals a proper error. */
+#ifdef CL_OBJ64
+#define CL_ARRAY_DIMENSION_LIMIT   (1u << 27)   /* 1 GB of elements */
+#define CL_ARRAY_TOTAL_SIZE_LIMIT  (1u << 27)
+#else
 #define CL_ARRAY_DIMENSION_LIMIT   (1u << 20)
 #define CL_ARRAY_TOTAL_SIZE_LIMIT  (1u << 20)
+#endif
 #define CL_ARRAY_MAX_RANK          16u
 
 /* --- Cons cell --- */
@@ -625,7 +671,7 @@ typedef struct {
     CL_Obj buckets[];       /* Flexible array: initial buckets (used when bucket_vec==NIL) */
 } CL_Hashtable;
 
-/* Hard cap on bucket counts.  The bucket vector must fit the 23-bit
+/* Hard cap on bucket counts.  The bucket vector must fit the
  * allocation-size header (2^20 buckets * 4 bytes = 4MB); a larger count
  * would overflow the uint32 size computations (a bucket_count of 2^31
  * once wrapped the allocation to ~24 bytes while gethash indexed 2^31

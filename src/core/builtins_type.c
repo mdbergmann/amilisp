@@ -1153,7 +1153,7 @@ static CL_Obj bi_type_of(CL_Obj *args, int n)
         int is_signed = bv->is_signed;
         int nbits = bv->elt_shift ? 16 : 8;
         CL_Obj tail, et_tail, et, mid, vec_sym;
-        tail = cl_cons(CL_MAKE_FIXNUM((int32_t)blen), CL_NIL);
+        tail = cl_cons(CL_MAKE_FIXNUM((CL_Fix)blen), CL_NIL);
         CL_GC_PROTECT(tail);
         et_tail = cl_cons(CL_MAKE_FIXNUM(nbits), CL_NIL);
         CL_GC_PROTECT(et_tail);
@@ -2377,7 +2377,7 @@ static CL_Obj int64_to_integer(int64_t v)
 {
     CL_Obj hi;
     if (v >= (int64_t)CL_FIXNUM_MIN && v <= (int64_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     {
         /* v = hi * 2^40 + mid * 2^20 + low, each a fixnum */
         uint64_t u = (uint64_t)v;

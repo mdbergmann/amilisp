@@ -565,6 +565,9 @@ TEST(compact_mixed_types)
 
 extern uint32_t gc_free_gap_chunk(uint32_t total, uint32_t align);
 
+/* A gap never exceeds the arena, whose offsets are 32 bits. */
+#define MAX_ARENA 0xFFFFFFF0u
+
 static void check_gap_split(uint32_t total, uint32_t align)
 {
     uint32_t remaining = total;
@@ -599,10 +602,11 @@ TEST(free_gap_split_never_leaves_sub_header_remainder)
         /* Around the cap and multiples of it. */
         for (t = 0; t <= 8 * align; t += align) {
             check_gap_split(cap + t, align);
-            check_gap_split(2 * cap + t, align);
+            if (2 * (uint64_t)cap + t <= MAX_ARENA)
+                check_gap_split(2 * cap + t, align);
         }
         /* Small gaps (no split path). */
-        for (t = 2 * align; t <= 16 * align; t += align)
+        for (t = (uint32_t)sizeof(CL_FreeBlock); t <= 16 * align; t += align)
             check_gap_split(t, align);
         /* Large gap: > 3 chunks. */
         check_gap_split(3 * cap + align, align);

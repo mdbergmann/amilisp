@@ -272,6 +272,13 @@ static void skip_form(void)
 
 /* Read a number in the given radix (2, 8, 16, or arbitrary via #nR).
  * Handles optional sign, fixnum/bignum dispatch. */
+/* Decimal digits a CL_Fix holds whatever they are. */
+#ifdef CL_OBJ64
+#define FIX_DIGITS 18
+#else
+#define FIX_DIGITS 9
+#endif
+
 static CL_Obj read_radix_number(int radix)
 {
     char buf[256];
@@ -309,7 +316,7 @@ static CL_Obj read_radix_number(int radix)
 
     /* Try fixnum range first using unsigned long accumulator */
     {
-        unsigned long val = 0;
+        CL_UFix val = 0;
         int overflow = 0;
         int j;
         for (j = i; j < len; j++) {
@@ -326,8 +333,8 @@ static CL_Obj read_radix_number(int radix)
                 return CL_NIL;
             }
             if (!overflow) {
-                unsigned long nv = val * (unsigned long)radix + (unsigned long)dv;
-                if (nv / (unsigned long)radix != val) overflow = 1;
+                CL_UFix nv = val * (CL_UFix)radix + (CL_UFix)dv;
+                if (nv / (CL_UFix)radix != val) overflow = 1;
                 else val = nv;
             }
         }
@@ -335,10 +342,10 @@ static CL_Obj read_radix_number(int radix)
             /* Guard against unsigned→signed overflow on 32-bit:
                if val > LONG_MAX, (long)val wraps to negative.
                Check against fixnum range using unsigned comparisons. */
-            if (!neg && val <= (unsigned long)CL_FIXNUM_MAX)
-                return CL_MAKE_FIXNUM((int32_t)val);
-            if (neg && val <= ((unsigned long)CL_FIXNUM_MAX + 1u))
-                return CL_MAKE_FIXNUM(-(int32_t)val);
+            if (!neg && val <= (CL_UFix)CL_FIXNUM_MAX)
+                return CL_MAKE_FIXNUM((CL_Fix)val);
+            if (neg && val <= CL_FIXNUM_MIN_MAG)
+                return CL_MAKE_FIXNUM(-(CL_Fix)val);
         }
     }
 
@@ -863,15 +870,15 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
         start = i;
         digit_count = len - start;
 
-        /* If too many digits for fixnum (> 10 digits), go straight to bignum */
-        if (digit_count <= 9) {
-            long val = 0;
+        /* If there are more digits than any CL_Fix holds, go straight to bignum */
+        if (digit_count <= FIX_DIGITS) {
+            CL_Fix val = 0;
             for (i = start; i < len; i++) {
                 val = val * 10 + (buf[i] - '0');
             }
             if (neg) val = -val;
             if (val >= CL_FIXNUM_MIN && val <= CL_FIXNUM_MAX)
-                return CL_MAKE_FIXNUM((int32_t)val);
+                return CL_MAKE_FIXNUM((CL_Fix)val);
         }
         /* Overflow or large number: create bignum */
         return cl_bignum_from_string(buf + start, digit_count, neg);
@@ -909,13 +916,13 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
             int num_digits = slash_pos - num_start;
             CL_Obj num_obj, den_obj;
 
-            if (num_digits <= 9) {
-                long nv = 0;
+            if (num_digits <= FIX_DIGITS) {
+                CL_Fix nv = 0;
                 for (ri = num_start; ri < slash_pos; ri++)
                     nv = nv * 10 + (buf[ri] - '0');
                 if (num_neg) nv = -nv;
                 if (nv >= CL_FIXNUM_MIN && nv <= CL_FIXNUM_MAX)
-                    num_obj = CL_MAKE_FIXNUM((int32_t)nv);
+                    num_obj = CL_MAKE_FIXNUM((CL_Fix)nv);
                 else
                     num_obj = cl_bignum_from_string(buf + num_start, num_digits, num_neg);
             } else {
@@ -929,12 +936,12 @@ static CL_Obj read_atom_with_prefix(const char *prefix, int prefix_len)
 
                 CL_GC_PROTECT(num_obj);
 
-                if (den_digits <= 9) {
-                    long dv = 0;
+                if (den_digits <= FIX_DIGITS) {
+                    CL_Fix dv = 0;
                     for (ri = den_start; ri < len; ri++)
                         dv = dv * 10 + (buf[ri] - '0');
                     if (dv >= CL_FIXNUM_MIN && dv <= CL_FIXNUM_MAX)
-                        den_obj = CL_MAKE_FIXNUM((int32_t)dv);
+                        den_obj = CL_MAKE_FIXNUM((CL_Fix)dv);
                     else
                         den_obj = cl_bignum_from_string(buf + den_start, den_digits, 0);
                 } else {

@@ -59,6 +59,8 @@ static void teardown(void)
 
 #define LINE_OF(off)  ((uint32_t)(off) >> CL_GC_LINE_SHIFT)
 #define LINE          CL_GC_LINE_SIZE
+/* Elements of a vector that holds N 32-bit words, in either object layout. */
+#define WORDS(n)      ((uint32_t)((n) * 4 / sizeof(CL_Obj)))
 #define LINE_BYTE(l)  (im_line_map[(l)])
 #define DEAD_AT(off)  (CL_HDR_TYPE(cl_heap.arena + (off)) == CL_TYPE_DEAD)
 
@@ -272,9 +274,9 @@ TEST(spanner_is_truncated_at_the_hole_start)
 
     k1 = fresh_line_start();                 /* line S, at its start */
     CL_GC_PROTECT(k1);
-    pad = cl_make_vector(10);                /* still in line S */
+    pad = cl_make_vector(WORDS(10));                /* still in line S */
     CL_GC_PROTECT(pad);
-    d = cl_make_vector(80);                  /* starts in S, spans into S+2 */
+    d = cl_make_vector(WORDS(80));                  /* starts in S, spans into S+2 */
     d_off = (uint32_t)d;
     d_size = CL_HDR_SIZE(CL_OBJ_TO_PTR(d));
     ASSERT_EQ_INT((int)LINE_OF(d_off), (int)LINE_OF(k1));
@@ -297,7 +299,7 @@ TEST(spanner_is_truncated_at_the_hole_start)
     ASSERT_EQ_INT(type, (int)CL_TYPE_DEAD);
     ASSERT_EQ_INT((int)size, (int)(n - d_off));
     ASSERT(CL_CONS_P(k1));
-    ASSERT_EQ_INT((int)((CL_Vector *)CL_OBJ_TO_PTR(pad))->length, 10);
+    ASSERT_EQ_INT((int)((CL_Vector *)CL_OBJ_TO_PTR(pad))->length, (int)WORDS(10));
     CHECKED_WALK(total);
     CHECKED_INDEX();
     CL_GC_UNPROTECT(3);
@@ -311,7 +313,7 @@ TEST(straddler_is_split_at_the_hole_end)
 
     k1 = fresh_line_start();                 /* line S */
     CL_GC_PROTECT(k1);
-    d = cl_make_vector(80);                  /* S+16 .. into S+2 */
+    d = cl_make_vector(WORDS(80));                  /* S+16 .. into S+2 */
     d_off = (uint32_t)d;
     d_end = d_off + CL_HDR_SIZE(CL_OBJ_TO_PTR(d));
     ASSERT_EQ_INT((int)LINE_OF(d_end - 1), (int)(LINE_OF(k1) + 2));
@@ -357,8 +359,9 @@ TEST(small_hole_is_skipped_by_a_bigger_request_and_kept_for_a_smaller)
 
     k1 = fresh_line_start();                 /* line S */
     CL_GC_PROTECT(k1);
-    for (i = 0; i < 15; i++)                 /* S+16 .. S+256: line S+1 dead */
-        cl_cons(CL_MAKE_FIXNUM(i), CL_NIL);
+    cl_make_vector((uint32_t)((2 * LINE - CL_HDR_SIZE(CL_OBJ_TO_PTR(k1)) -
+                               sizeof(CL_Vector)) / sizeof(CL_Obj)));
+                                             /* .. S+256: line S+1 dead */
     k2 = cl_cons(CL_MAKE_FIXNUM(2), CL_NIL); /* at S+256: line S+2 live */
     CL_GC_PROTECT(k2);
     ASSERT_EQ_INT((int)k2, (int)((LINE_OF(k1) + 2) << CL_GC_LINE_SHIFT));
@@ -369,7 +372,7 @@ TEST(small_hole_is_skipped_by_a_bigger_request_and_kept_for_a_smaller)
 
     /* Three lines' worth does not fit the one-line hole: placed beyond
      * k2, the hole left available. */
-    v = cl_make_vector(80);
+    v = cl_make_vector(WORDS(80));
     CL_GC_PROTECT(v);
     ASSERT((uint32_t)v > k2);
     ASSERT_EQ_INT(LINE_BYTE(LINE_OF(hole)), 0);

@@ -9,6 +9,7 @@
 #include "builtins.h"
 #include "types.h"
 #include "mem.h"
+#include "bignum.h"
 #include "error.h"
 #include "symbol.h"
 #include "package.h"
@@ -40,11 +41,6 @@ CL_Obj cl_amiga_ffi_call_sym = CL_NIL;
  * instead.  Anything that does not fit a fixnum is a 2-limb bignum. */
 CL_Obj cl_amiga_box_result(uint32_t result, int kind)
 {
-    uint32_t mag;
-    uint32_t sign = 0;
-    CL_Obj bn;
-    CL_Bignum *b;
-
     switch (kind) {
     case CL_AMIGA_RES_VOID:
         return CL_NIL;
@@ -60,38 +56,18 @@ CL_Obj cl_amiga_box_result(uint32_t result, int kind)
     case CL_AMIGA_RES_BOOL:
         return (result & 0xFFFFu) ? CL_T : CL_NIL;
     case CL_AMIGA_RES_U16:
-        return CL_MAKE_FIXNUM((int32_t)(result & 0xFFFFu));
+        return CL_MAKE_FIXNUM((CL_Fix)(result & 0xFFFFu));
     case CL_AMIGA_RES_I16:
-        return CL_MAKE_FIXNUM((int32_t)(int16_t)(result & 0xFFFFu));
+        return CL_MAKE_FIXNUM((CL_Fix)(int16_t)(result & 0xFFFFu));
     case CL_AMIGA_RES_U8:
-        return CL_MAKE_FIXNUM((int32_t)(result & 0xFFu));
+        return CL_MAKE_FIXNUM((CL_Fix)(result & 0xFFu));
     case CL_AMIGA_RES_I8:
-        return CL_MAKE_FIXNUM((int32_t)(int8_t)(result & 0xFFu));
-    case CL_AMIGA_RES_SIGNED: {
-        int32_t sv = (int32_t)result;
-        if (sv >= CL_FIXNUM_MIN && sv <= CL_FIXNUM_MAX)
-            return CL_MAKE_FIXNUM(sv);
-        if (sv < 0) {
-            sign = 1;
-            mag = (uint32_t)(-(int64_t)sv);
-        } else {
-            mag = (uint32_t)sv;
-        }
-        break;
-    }
+        return CL_MAKE_FIXNUM((CL_Fix)(int8_t)(result & 0xFFu));
+    case CL_AMIGA_RES_SIGNED:
+        return cl_bignum_from_int32((int32_t)result);
     default: /* CL_AMIGA_RES_UNSIGNED */
-        if (result <= (uint32_t)CL_FIXNUM_MAX)
-            return CL_MAKE_FIXNUM((int32_t)result);
-        mag = result;
-        break;
+        return cl_bignum_from_uint32(result);
     }
-    /* |value| >= 2^30 here, so the high limb is never zero — the bignum
-     * is already normalized. */
-    bn = cl_make_bignum(2, sign);
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
-    b->limbs[0] = (uint16_t)(mag & 0xFFFF);
-    b->limbs[1] = (uint16_t)(mag >> 16);
-    return bn;
 }
 
 /* Register names for diagnostics, indexed like decode_register_keyword and
@@ -615,7 +591,7 @@ static CL_Obj bi_amiga_arexx_send(CL_Obj *args, int nargs)
 static CL_Obj bi_amiga_arexx_lib_users(CL_Obj *args, int nargs)
 {
     CL_UNUSED(args); CL_UNUSED(nargs);
-    return CL_MAKE_FIXNUM((int32_t)platform_arexx_lib_users());
+    return CL_MAKE_FIXNUM((CL_Fix)platform_arexx_lib_users());
 }
 
 /* (amiga:wait-signals mask) → the signals received
@@ -1141,9 +1117,9 @@ static CL_Obj bi_amiga_string_key_hook_stats(CL_Obj *args, int nargs)
     StringKeyHook *h;
     (void)nargs;
     h = skh_of("AMIGA:%STRING-KEY-HOOK-STATS", args[0]);
-    return cl_cons(CL_MAKE_FIXNUM((int32_t)h->calls),
-                   cl_cons(CL_MAKE_FIXNUM((int32_t)h->matches),
-                           cl_cons(CL_MAKE_FIXNUM((int32_t)h->count), CL_NIL)));
+    return cl_cons(CL_MAKE_FIXNUM((CL_Fix)h->calls),
+                   cl_cons(CL_MAKE_FIXNUM((CL_Fix)h->matches),
+                           cl_cons(CL_MAKE_FIXNUM((CL_Fix)h->count), CL_NIL)));
 }
 
 /* (amiga:%last-pushed-method) → (app push-method object method value) or

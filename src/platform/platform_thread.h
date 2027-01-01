@@ -102,6 +102,9 @@ uint32_t platform_atomic_inc(volatile uint32_t *ptr);
 uint32_t platform_atomic_dec(volatile uint32_t *ptr);
 int      platform_atomic_cas(volatile uint32_t *ptr, uint32_t expected,
                              uint32_t desired);  /* 1 = swapped, 0 = failed */
+/* The same on a 64-bit cell; 64-bit hosts only. */
+int      platform_atomic_cas64(volatile uint64_t *ptr, uint64_t expected,
+                               uint64_t desired);
 /* Full memory barrier for lock-free flag/payload pairs read outside any
  * mutex (e.g. interrupt_func published before interrupt_pending, consumed
  * at safepoints without taking a lock).  Both sides need it: the writer

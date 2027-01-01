@@ -2718,7 +2718,8 @@ check_absent   "no garbage code points in wide-string copies under GC stress" \
 # large for header") — both signal the same clean cl_storage_error.
 # ((make-array 3000000) no longer reaches either: the
 # ARRAY-DIMENSION-LIMIT check rejects the dimension first — asserted
-# separately below.)
+# separately below.  The sizes are past the 64-bit layout's limits too;
+# there the 60 MB bignum is refused by the heap instead.)
 # Note: the oversized-allocation guard signals via cl_storage_error (a
 # C-level error frame, deliberately allocation-free), which aborts the
 # offending top-level form rather than unwinding into handler-case; the
@@ -2726,8 +2727,8 @@ check_absent   "no garbage code points in wide-string copies under GC stress" \
 # error message and (b) a fully intact heap afterwards — the C-level
 # regression (bump must not advance) is asserted by tests/test_alloc_guard.c.
 cat > "$WORK/bigalloc.lisp" <<'EOF'
-(ash 1 100000000)
-(make-array 3000000)
+(ash 1 500000000)
+(make-array 200000000)
 ;; The heap must be fully intact afterwards: allocate, force compaction,
 ;; and verify data survives.
 (let ((keep '()))
@@ -2742,7 +2743,7 @@ cat > "$WORK/bigalloc.lisp" <<'EOF'
     (format t "BIGALLOC-2:~a~%" ok)))
 EOF
 out=$(run_stress "$WORK/bigalloc.lisp")
-check_contains "oversized bignum allocation signals a clean storage error" "exceeds the maximum heap object size" "$out"
+check_contains "oversized bignum allocation signals a clean storage error" "exceeds the maximum heap object size\|[Hh]eap exhausted" "$out"
 check_contains "oversized make-array signals a clean dimension-limit error" "exceeds ARRAY-DIMENSION-LIMIT" "$out"
 check_contains "heap fully intact after oversized-allocation error"   "BIGALLOC-2:T" "$out"
 check_absent   "no arena-walk corruption after oversized allocation" \
@@ -3062,12 +3063,12 @@ cat > "$WORK/bignum-mul-small.lisp" <<'LISPEOF'
       (chk "fact-300" (let ((r 1)) (dotimes (k 300) (setq r (* (1+ k) r)))
                         (mod r 1000003))
                       943844)
-      (chk "big*mpf" (* (1- (expt 2 112)) most-positive-fixnum)
+      (chk "big*mpf" (* (1- (expt 2 112)) 1073741823)
                      5575186294440358926849101939631592973533185)
-      (chk "mnf*big" (* most-negative-fixnum (1- (expt 2 64)))
+      (chk "mnf*big" (* -1073741824 (1- (expt 2 64)))
                      -19807040628566084397312245760)
       (chk "big*1"   (let ((b (expt 2 100))) (eq b (* b 1))) t)
-      (chk "demote"  (* 1073741824 -1) most-negative-fixnum)
+      (chk "demote"  (* 1073741824 -1) -1073741824)
       ;; garbage between the multiplies so the operand really moves
       (let ((r (expt 3 80)) (junk nil))
         (dotimes (k 40)

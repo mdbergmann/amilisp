@@ -526,7 +526,7 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
                     dv->elt_type = CL_VEC_ELT_T;
                     dv->_reserved = 0;
                     dv->data[0] = displaced_to;
-                    dv->data[1] = CL_MAKE_FIXNUM((int32_t)displaced_offset);
+                    dv->data[1] = CL_MAKE_FIXNUM((CL_Fix)displaced_offset);
                     return result;
                 }
             }
@@ -1006,9 +1006,9 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
                 dv->elt_type = element_type_code;
                 dv->_reserved = 0;
                 for (di = 0; di < (uint32_t)rank; di++)
-                    dv->data[di] = CL_MAKE_FIXNUM((int32_t)dims[di]);
+                    dv->data[di] = CL_MAKE_FIXNUM((CL_Fix)dims[di]);
                 dv->data[rank] = displaced_to;
-                dv->data[rank + 1] = CL_MAKE_FIXNUM((int32_t)displaced_offset);
+                dv->data[rank + 1] = CL_MAKE_FIXNUM((CL_Fix)displaced_offset);
                 CL_GC_UNPROTECT(2);  /* initial_element, initial_contents */
                 return result;
             }
@@ -1421,7 +1421,7 @@ static CL_Obj bi_array_displacement(CL_Obj *args, int n)
                 offset = (uint32_t)CL_FIXNUM_INT32(v->data[base + 1]);
             cl_mv_count = 2;
             cl_mv_values[0] = backing;
-            cl_mv_values[1] = CL_MAKE_FIXNUM((int32_t)offset);
+            cl_mv_values[1] = CL_MAKE_FIXNUM((CL_Fix)offset);
             return backing;
         }
     }
@@ -1445,10 +1445,10 @@ static CL_Obj bi_array_dimensions(CL_Obj *args, int n)
         return cl_cons(CL_MAKE_FIXNUM(bv->length), CL_NIL);
     }
     if (CL_ANY_STRING_P(args[0]))
-        return cl_cons(CL_MAKE_FIXNUM((int32_t)cl_string_length(args[0])), CL_NIL);
+        return cl_cons(CL_MAKE_FIXNUM((CL_Fix)cl_string_length(args[0])), CL_NIL);
     if (CL_BYTE_VECTOR_P(args[0])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
-        return cl_cons(CL_MAKE_FIXNUM((int32_t)bv->length), CL_NIL);
+        return cl_cons(CL_MAKE_FIXNUM((CL_Fix)bv->length), CL_NIL);
     }
     if (!CL_VECTOR_P(args[0]))
         cl_error(CL_ERR_TYPE, "ARRAY-DIMENSIONS: not an array");
@@ -1504,13 +1504,13 @@ static CL_Obj bi_array_dimension(CL_Obj *args, int n)
     if (CL_ANY_STRING_P(args[0])) {
         if (!CL_FIXNUM_P(args[1]) || CL_FIXNUM_VAL(args[1]) != 0)
             cl_error(CL_ERR_ARGS, "ARRAY-DIMENSION: axis must be 0 for string");
-        return CL_MAKE_FIXNUM((int32_t)cl_string_length(args[0]));
+        return CL_MAKE_FIXNUM((CL_Fix)cl_string_length(args[0]));
     }
     if (CL_BYTE_VECTOR_P(args[0])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
         if (!CL_FIXNUM_P(args[1]) || CL_FIXNUM_VAL(args[1]) != 0)
             cl_error(CL_ERR_ARGS, "ARRAY-DIMENSION: axis must be 0 for byte vector");
-        return CL_MAKE_FIXNUM((int32_t)bv->length);
+        return CL_MAKE_FIXNUM((CL_Fix)bv->length);
     }
     if (!CL_VECTOR_P(args[0]))
         cl_error(CL_ERR_TYPE, "ARRAY-DIMENSION: not an array");
@@ -1540,10 +1540,10 @@ static CL_Obj bi_array_total_size(CL_Obj *args, int n)
         return CL_MAKE_FIXNUM(bv->length);
     }
     if (CL_ANY_STRING_P(args[0]))
-        return CL_MAKE_FIXNUM((int32_t)cl_string_length(args[0]));
+        return CL_MAKE_FIXNUM((CL_Fix)cl_string_length(args[0]));
     if (CL_BYTE_VECTOR_P(args[0])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
-        return CL_MAKE_FIXNUM((int32_t)bv->length);
+        return CL_MAKE_FIXNUM((CL_Fix)bv->length);
     }
     if (!CL_VECTOR_P(args[0]))
         cl_error(CL_ERR_TYPE, "ARRAY-TOTAL-SIZE: not an array");
@@ -1875,13 +1875,13 @@ static CL_Obj bi_fill_pointer(CL_Obj *args, int n)
         CL_BitVector *bv = (CL_BitVector *)CL_OBJ_TO_PTR(args[0]);
         if (bv->fill_pointer == CL_NO_FILL_POINTER)
             cl_error(CL_ERR_TYPE, "FILL-POINTER: bit vector has no fill pointer");
-        return CL_MAKE_FIXNUM((int32_t)bv->fill_pointer);
+        return CL_MAKE_FIXNUM((CL_Fix)bv->fill_pointer);
     }
     if (CL_BYTE_VECTOR_P(args[0])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
         if (bv->fill_pointer == CL_NO_FILL_POINTER)
             cl_error(CL_ERR_TYPE, "FILL-POINTER: byte vector has no fill pointer");
-        return CL_MAKE_FIXNUM((int32_t)bv->fill_pointer);
+        return CL_MAKE_FIXNUM((CL_Fix)bv->fill_pointer);
     }
     {
     CL_Vector *vec;
@@ -1890,7 +1890,7 @@ static CL_Obj bi_fill_pointer(CL_Obj *args, int n)
     vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]);
     if (vec->fill_pointer == CL_NO_FILL_POINTER)
         cl_error(CL_ERR_TYPE, "FILL-POINTER: vector has no fill pointer");
-    return CL_MAKE_FIXNUM((int32_t)vec->fill_pointer);
+    return CL_MAKE_FIXNUM((CL_Fix)vec->fill_pointer);
     }
 }
 
@@ -2015,7 +2015,7 @@ static CL_Obj bv_resize(CL_Obj *slot, uint32_t new_len, int fill_bit,
         cl_error(CL_ERR_GENERAL,
                  "%s: internal error - bit vector has no room for a "
                  "displacement", who);
-    obv->store[0] = nbv;
+    obv->store[0] = (uint32_t)nbv;
     obv->flags |= CL_VEC_FLAG_DISPLACED;
     if (new_fp != CL_NO_FILL_POINTER)
         obv->flags |= CL_VEC_FLAG_FILL_POINTER;
@@ -2091,7 +2091,7 @@ static CL_Obj bi_vector_push(CL_Obj *args, int n)
             return CL_NIL;  /* full — return NIL */
         cl_bv_set_bit(bv, fp, bit);
         bv->fill_pointer = fp + 1;
-        return CL_MAKE_FIXNUM((int32_t)fp);
+        return CL_MAKE_FIXNUM((CL_Fix)fp);
     }
     if (CL_BYTE_VECTOR_P(args[1])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[1]);
@@ -2105,7 +2105,7 @@ static CL_Obj bi_vector_push(CL_Obj *args, int n)
                                               bv->elt_shift,
                                               "VECTOR-PUSH on a byte vector"));
         bv->fill_pointer = fp + 1;
-        return CL_MAKE_FIXNUM((int32_t)fp);
+        return CL_MAKE_FIXNUM((CL_Fix)fp);
     }
     if (!CL_VECTOR_P(args[1]))
         cl_error(CL_ERR_TYPE, "VECTOR-PUSH: not a vector");
@@ -2117,7 +2117,7 @@ static CL_Obj bi_vector_push(CL_Obj *args, int n)
         return CL_NIL;  /* full — return NIL */
     cl_vector_data(vec)[fp] = args[0];
     vec->fill_pointer = fp + 1;
-    return CL_MAKE_FIXNUM((int32_t)fp);
+    return CL_MAKE_FIXNUM((CL_Fix)fp);
 }
 
 /* (vector-push-extend new-element vector &optional extension) → index
@@ -2150,7 +2150,7 @@ CL_Obj bi_vector_push_extend(CL_Obj *args, int n)
         if (fp < bv->length) {
             cl_bv_set_bit(bv, fp, bit);
             bv->fill_pointer = fp + 1;
-            return CL_MAKE_FIXNUM((int32_t)fp);
+            return CL_MAKE_FIXNUM((CL_Fix)fp);
         }
         if (!(bv->flags & CL_VEC_FLAG_ADJUSTABLE))
             cl_error(CL_ERR_GENERAL,
@@ -2168,7 +2168,7 @@ CL_Obj bi_vector_push_extend(CL_Obj *args, int n)
         bv_resize(&args[1], new_cap, 0, fp + 1, "VECTOR-PUSH-EXTEND");
         bv = (CL_BitVector *)CL_OBJ_TO_PTR(args[1]);
         cl_bv_set_bit(bv, fp, bit);
-        return CL_MAKE_FIXNUM((int32_t)fp);
+        return CL_MAKE_FIXNUM((CL_Fix)fp);
     }
     if (CL_BYTE_VECTOR_P(args[1])) {
         /* Byte vectors have no displacement mechanism, so the identity-
@@ -2185,7 +2185,7 @@ CL_Obj bi_vector_push_extend(CL_Obj *args, int n)
                                                   bv->elt_shift,
                                                   "VECTOR-PUSH-EXTEND on a byte vector"));
             bv->fill_pointer = fp + 1;
-            return CL_MAKE_FIXNUM((int32_t)fp);
+            return CL_MAKE_FIXNUM((CL_Fix)fp);
         }
         cl_error(CL_ERR_GENERAL,
                  "VECTOR-PUSH-EXTEND: cannot extend a packed %s vector - "
@@ -2202,7 +2202,7 @@ CL_Obj bi_vector_push_extend(CL_Obj *args, int n)
         /* Room available — same as vector-push */
         cl_vector_data(vec)[fp] = args[0];
         vec->fill_pointer = fp + 1;
-        return CL_MAKE_FIXNUM((int32_t)fp);
+        return CL_MAKE_FIXNUM((CL_Fix)fp);
     }
 
     /* Need to extend */
@@ -2245,7 +2245,7 @@ CL_Obj bi_vector_push_extend(CL_Obj *args, int n)
     vec->length = new_cap;
     vec->fill_pointer = fp + 1;
 
-    return CL_MAKE_FIXNUM((int32_t)fp);
+    return CL_MAKE_FIXNUM((CL_Fix)fp);
 }
 
 /* (vector-pop vector) → element
@@ -2263,7 +2263,7 @@ static CL_Obj bi_vector_pop(CL_Obj *args, int n)
         if (fp == 0)
             cl_error(CL_ERR_GENERAL, "VECTOR-POP: fill pointer is zero");
         bv->fill_pointer = fp - 1;
-        return CL_MAKE_FIXNUM((int32_t)cl_bv_get_bit(bv, fp - 1));
+        return CL_MAKE_FIXNUM((CL_Fix)cl_bv_get_bit(bv, fp - 1));
     }
     if (CL_BYTE_VECTOR_P(args[0])) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);

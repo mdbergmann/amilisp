@@ -202,12 +202,12 @@ static uint32_t align_up(uint32_t size)
  * it into the next cut's stale bytes. */
 static inline void alloc_zero(void *ptr, uint32_t size)
 {
-    uint32_t *p = (uint32_t *)ptr + 1;
+    uint32_t *p = (uint32_t *)((CL_Header *)ptr + 1);
     if (size == CL_MIN_ALLOC_SIZE) {
-        uint32_t n = CL_MIN_ALLOC_SIZE / 4 - 1;
+        uint32_t n = (CL_MIN_ALLOC_SIZE - sizeof(CL_Header)) / 4;
         while (n--) *p++ = 0;
     } else {
-        memset(p, 0, size - 4);
+        memset(p, 0, size - sizeof(CL_Header));
     }
 }
 
@@ -442,7 +442,7 @@ void cl_mem_adopt_image_begin(uint32_t bump)
  * loops used to; the debug builds name the header and abort, since every
  * block past it is invisible to the collector and the next pass would
  * free or slide garbage. */
-void gc_walk_broken(uint32_t off, uint32_t hdr, uint32_t end)
+void gc_walk_broken(uint32_t off, CL_HdrWord hdr, uint32_t end)
 {
     char buf[160];
     snprintf(buf, sizeof(buf),
@@ -450,7 +450,7 @@ void gc_walk_broken(uint32_t off, uint32_t hdr, uint32_t end)
              "(size %lu, type %u), walk end 0x%08lx\n",
              (unsigned long)off, (unsigned long)hdr,
              (unsigned long)(hdr & CL_HDR_SIZE_MASK),
-             (unsigned)((hdr >> CL_HDR_TYPE_SHIFT) & 0xFF),
+             (unsigned)CL_HDR_WORD_TYPE(hdr),
              (unsigned long)end);
     platform_write_string(buf);
     platform_flush_output();
@@ -717,9 +717,11 @@ void *cl_alloc(uint8_t type, uint32_t size)
             /* Bisection controls (read once):
              *   AMILISP_GC_STRESS_SKIP=N — only compact on alloc index > N
              *     (suffix mode; binary-search the corrupting alloc).
+             *   AMILISP_GC_STRESS_UNTIL=N — and not past alloc index N
+             *     (with SKIP: the window a bug needs several cycles in).
              *   AMILISP_GC_STRESS_AT=N   — compact ONLY at alloc index N and
              *     dump a C backtrace there (pin the exact corrupting site). */
-            static long s_skip = -2, s_at = -2;
+            static long s_skip = -2, s_at = -2, s_until = -1;
             static long s_count = 0;
             int do_compact;
             if (s_skip == -2) {
@@ -730,11 +732,14 @@ void *cl_alloc(uint8_t type, uint32_t size)
                 s_skip = e1 ? atol(e1) : -1;
                 e2 = platform_getenv_s("AMILISP_GC_STRESS_AT");
                 s_at   = e2 ? atol(e2) : -1;
+                e2 = platform_getenv_s("AMILISP_GC_STRESS_UNTIL");
+                s_until = e2 ? atol(e2) : -1;
             }
             s_count++;
             if (s_at >= 0)        do_compact = (s_count == s_at);
             else if (s_skip >= 0) do_compact = (s_count > s_skip);
             else                  do_compact = 1;
+            if (s_until >= 0 && s_count > s_until) do_compact = 0;
             if (do_compact) {
                 if (s_at >= 0) {
                     extern void cl_capture_backtrace(void);
@@ -762,7 +767,7 @@ void *cl_alloc(uint8_t type, uint32_t size)
     if (size < CL_MIN_ALLOC_SIZE)
         size = CL_MIN_ALLOC_SIZE;
 
-    /* Guard: size must fit the 23-bit header size field.  This MUST run
+    /* Guard: size must fit the header's size field.  This MUST run
      * before alloc_from_bump: the old post-allocation guard fired after
      * the bump pointer had already advanced, longjmp'ing out via
      * cl_storage_error and leaving a headerless region inside the walked
@@ -1195,7 +1200,7 @@ CL_Obj cl_make_array(uint32_t total, uint8_t rank, uint32_t *dims,
     if (rank > 1 && dims) {
         uint8_t i;
         for (i = 0; i < rank; i++)
-            v->data[i] = CL_MAKE_FIXNUM((int32_t)dims[i]);
+            v->data[i] = CL_MAKE_FIXNUM((CL_Fix)dims[i]);
     }
     /* Element slots already zeroed (= CL_NIL) by cl_alloc */
     return CL_PTR_TO_OBJ(v);
@@ -1669,7 +1674,7 @@ void cl_heap_free_list_stats(uint32_t *blocks, uint32_t *bytes,
         if (fb->size == 0 || off + fb->size > cl_heap.bump) break;  /* corrupt: stop */
         n++;
         total += fb->size;
-        if (fb->size > big) big = fb->size;
+        if (fb->size > big) big = (uint32_t)fb->size;
         off = fb->next_offset;
     }
     if (multi && alloc_mutex) platform_mutex_unlock(alloc_mutex);

@@ -55,7 +55,7 @@ CL_Obj cl_ffi_u64_to_obj(uint64_t v)
     CL_Obj bn;
     CL_Bignum *b;
     if (v <= (uint64_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     bn = cl_make_bignum(4, 0);
     b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
     b->limbs[0] = (uint16_t)(v & 0xFFFF);
@@ -72,7 +72,7 @@ CL_Obj cl_ffi_i64_to_obj(int64_t v)
     CL_Obj bn;
     CL_Bignum *b;
     if (v >= (int64_t)CL_FIXNUM_MIN && v <= (int64_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     mag = (v < 0) ? (uint64_t)(-(v + 1)) + 1u : (uint64_t)v;
     bn = cl_make_bignum(4, v < 0 ? 1 : 0);
     b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
@@ -233,15 +233,7 @@ static CL_Obj bi_ffi_peek32(CL_Obj *args, int nargs)
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
                       ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint32_t val = platform_ffi_peek32(handle, offset);
-    if (val <= (uint32_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)val);
-    else {
-        CL_Obj bn = cl_make_bignum(2, 0);
-        CL_Bignum *b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
-        b->limbs[0] = (uint16_t)(val & 0xFFFF);
-        b->limbs[1] = (uint16_t)(val >> 16);
-        return bn;
-    }
+    return cl_bignum_from_uint32(val);
 }
 
 /* (ffi:peek-u16 fp &optional offset) */
@@ -251,7 +243,7 @@ static CL_Obj bi_ffi_peek16(CL_Obj *args, int nargs)
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
                       ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint16_t val = platform_ffi_peek16(handle, offset);
-    return CL_MAKE_FIXNUM((int32_t)val);
+    return CL_MAKE_FIXNUM((CL_Fix)val);
 }
 
 /* (ffi:peek-u8 fp &optional offset) */
@@ -261,7 +253,7 @@ static CL_Obj bi_ffi_peek8(CL_Obj *args, int nargs)
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
                       ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint8_t val = platform_ffi_peek8(handle, offset);
-    return CL_MAKE_FIXNUM((int32_t)val);
+    return CL_MAKE_FIXNUM((CL_Fix)val);
 }
 
 /* (ffi:poke-u32 fp value &optional offset) */
@@ -472,7 +464,7 @@ static CL_Obj bi_ffi_poke_bytes(CL_Obj *args, int nargs)
             dest[i] = (uint8_t)v;
         }
     }
-    return CL_MAKE_FIXNUM((int32_t)count);
+    return CL_MAKE_FIXNUM((CL_Fix)count);
 }
 
 /* (ffi:peek-bytes fp vector &optional offset start end) → count
@@ -539,9 +531,9 @@ static CL_Obj bi_ffi_peek_bytes(CL_Obj *args, int nargs)
     } else {
         CL_Obj *elts = cl_vector_data(svec) + start;
         for (i = 0; i < count; i++)
-            elts[i] = CL_MAKE_FIXNUM((int32_t)src[i]);
+            elts[i] = CL_MAKE_FIXNUM((CL_Fix)src[i]);
     }
-    return CL_MAKE_FIXNUM((int32_t)count);
+    return CL_MAKE_FIXNUM((CL_Fix)count);
 }
 
 /* ================================================================
@@ -648,7 +640,7 @@ static CL_Obj bi_ffi_foreign_to_string(CL_Obj *args, int nargs)
 static CL_Obj bi_ffi_pointer_plus(CL_Obj *args, int nargs)
 {
     CL_ForeignPtr *fp;
-    int32_t offset;
+    CL_Fix offset;
     uint8_t *real;
     uint32_t handle;
     (void)nargs;
@@ -675,7 +667,7 @@ static CL_Obj bi_ffi_pointer_plus(CL_Obj *args, int nargs)
 /* (ffi:peek-i8 fp &optional offset) → signed integer */
 static CL_Obj bi_ffi_peek_i8(CL_Obj *args, int nargs)
 {
-    return CL_MAKE_FIXNUM((int32_t)*(int8_t *)ffi_resolve_at(args, nargs, 1));
+    return CL_MAKE_FIXNUM((CL_Fix)*(int8_t *)ffi_resolve_at(args, nargs, 1));
 }
 
 /* (ffi:peek-i16 fp &optional offset) → signed integer */
@@ -683,7 +675,7 @@ static CL_Obj bi_ffi_peek_i16(CL_Obj *args, int nargs)
 {
     int16_t v;
     memcpy(&v, ffi_resolve_at(args, nargs, 1), sizeof(v));
-    return CL_MAKE_FIXNUM((int32_t)v);
+    return CL_MAKE_FIXNUM((CL_Fix)v);
 }
 
 /* (ffi:peek-i32 fp &optional offset) → signed integer */
@@ -892,16 +884,16 @@ static CL_Obj stub_peek(uint8_t *p, int ctype)
 {
     switch (ctype) {
     case CL_STUB_CT_U8:
-        return CL_MAKE_FIXNUM((int32_t)*p);
+        return CL_MAKE_FIXNUM((CL_Fix)*p);
     case CL_STUB_CT_I8:
-        return CL_MAKE_FIXNUM((int32_t)*(int8_t *)p);
+        return CL_MAKE_FIXNUM((CL_Fix)*(int8_t *)p);
     case CL_STUB_CT_U16: {
         uint16_t v; memcpy(&v, p, sizeof(v));
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     }
     case CL_STUB_CT_I16: {
         int16_t v; memcpy(&v, p, sizeof(v));
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     }
     case CL_STUB_CT_U32:
     case CL_STUB_CT_POINTER: {
@@ -1418,21 +1410,21 @@ static CL_Obj bi_ffi_stub_info(CL_Obj *args, int nargs)
     if (kind == CL_STUB_LIBCALL) {
         int rk = CL_AMIGA_RES_KIND(a);
         CL_Obj kw;
-        plist = stub_info_push(plist, "NPARAMS", CL_MAKE_FIXNUM((int32_t)ctype));
+        plist = stub_info_push(plist, "NPARAMS", CL_MAKE_FIXNUM((CL_Fix)ctype));
         kw = rk <= CL_AMIGA_RES_KIND_MAX
              ? stub_info_keyword(stub_res_names[rk]) : CL_NIL;
         plist = stub_info_push(plist, "RESULT", kw);
         plist = stub_info_push(plist, "REGSPEC",
-                               CL_MAKE_FIXNUM((int32_t)CL_AMIGA_REGSPEC_NIBBLES(a)));
-        plist = stub_info_push(plist, "LVO", CL_MAKE_FIXNUM((int32_t)b));
+                               CL_MAKE_FIXNUM((CL_Fix)CL_AMIGA_REGSPEC_NIBBLES(a)));
+        plist = stub_info_push(plist, "LVO", CL_MAKE_FIXNUM((CL_Fix)b));
         plist = stub_info_push(plist, "BASE", aux);
     } else {
         if (kind == CL_STUB_PEEK_IDX || kind == CL_STUB_POKE_IDX) {
-            plist = stub_info_push(plist, "COUNT", CL_MAKE_FIXNUM((int32_t)(a >> 16)));
-            plist = stub_info_push(plist, "ELT-SIZE", CL_MAKE_FIXNUM((int32_t)b));
-            plist = stub_info_push(plist, "OFFSET", CL_MAKE_FIXNUM((int32_t)(a & 0xFFFFu)));
+            plist = stub_info_push(plist, "COUNT", CL_MAKE_FIXNUM((CL_Fix)(a >> 16)));
+            plist = stub_info_push(plist, "ELT-SIZE", CL_MAKE_FIXNUM((CL_Fix)b));
+            plist = stub_info_push(plist, "OFFSET", CL_MAKE_FIXNUM((CL_Fix)(a & 0xFFFFu)));
         } else {
-            plist = stub_info_push(plist, "OFFSET", CL_MAKE_FIXNUM((int32_t)a));
+            plist = stub_info_push(plist, "OFFSET", CL_MAKE_FIXNUM((CL_Fix)a));
         }
         if (kind != CL_STUB_FIELD_PTR) {
             CL_Obj kw = ctype <= CL_STUB_CT_MAX
@@ -1529,10 +1521,10 @@ static CL_Obj ffi_box_result(CLFFIType t, CLFFIValue *r)
 {
     switch (t) {
     case CL_FFI_VOID:    return CL_NIL;
-    case CL_FFI_I8:      return CL_MAKE_FIXNUM((int32_t)r->i8);
-    case CL_FFI_U8:      return CL_MAKE_FIXNUM((int32_t)r->u8);
-    case CL_FFI_I16:     return CL_MAKE_FIXNUM((int32_t)r->i16);
-    case CL_FFI_U16:     return CL_MAKE_FIXNUM((int32_t)r->u16);
+    case CL_FFI_I8:      return CL_MAKE_FIXNUM((CL_Fix)r->i8);
+    case CL_FFI_U8:      return CL_MAKE_FIXNUM((CL_Fix)r->u8);
+    case CL_FFI_I16:     return CL_MAKE_FIXNUM((CL_Fix)r->i16);
+    case CL_FFI_U16:     return CL_MAKE_FIXNUM((CL_Fix)r->u16);
     case CL_FFI_I32:     return cl_ffi_i64_to_obj((int64_t)r->i32);
     case CL_FFI_U32:     return cl_ffi_u64_to_obj((uint64_t)r->u32);
     case CL_FFI_I64:     return cl_ffi_i64_to_obj(r->i64);
@@ -1698,7 +1690,7 @@ static uint32_t ffi_foreign_task_reported = 0;
 static CL_Obj bi_ext_ffi_foreign_task_calls(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)ffi_foreign_task_calls);
+    return CL_MAKE_FIXNUM((CL_Fix)ffi_foreign_task_calls);
 }
 
 int cl_callback_debugger_allowed(void)
@@ -2117,9 +2109,9 @@ static CL_Obj bi_ffi_method_dispatcher_stats(CL_Obj *args, int nargs)
         cl_error(CL_ERR_GENERAL, "AMIGA.FFI:DISPATCHER-STATS: not a live callback pointer");
     if (!filtered) return CL_NIL;
     /* counters wrap into the fixnum range rather than cons a bignum */
-    return cl_cons(CL_MAKE_FIXNUM((int32_t)(calls & 0x3FFFFFFF)),
-                   cl_cons(CL_MAKE_FIXNUM((int32_t)(passed & 0x3FFFFFFF)),
-                           cl_cons(CL_MAKE_FIXNUM((int32_t)count), CL_NIL)));
+    return cl_cons(CL_MAKE_FIXNUM((CL_Fix)(calls & 0x3FFFFFFF)),
+                   cl_cons(CL_MAKE_FIXNUM((CL_Fix)(passed & 0x3FFFFFFF)),
+                           cl_cons(CL_MAKE_FIXNUM((CL_Fix)count), CL_NIL)));
 }
 
 /* ================================================================

@@ -374,7 +374,7 @@ static CL_Obj bi_expt_float(CL_Obj *args, int n)
          * exponents on a complex base are rare and would require a
          * different loop; punt for now. */
         if (CL_FIXNUM_P(exp_obj)) {
-            int32_t e = CL_FIXNUM_VAL(exp_obj);
+            CL_Fix e = CL_FIXNUM_VAL(exp_obj);
             CL_Obj b = base;
             CL_GC_PROTECT(b);
             while (e > 0) {

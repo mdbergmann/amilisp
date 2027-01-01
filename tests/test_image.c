@@ -497,11 +497,11 @@ static unsigned long sources_offset(const char *buf)
     uint32_t n_roots, rt_bytes, n_tlv;
     unsigned long pos = CL_IMAGE_HEADER_BYTES;
     memcpy(&n_roots, buf + 48, 4);
-    pos += (unsigned long)n_roots * 4;
+    pos += (unsigned long)n_roots * sizeof(CL_Obj);
     memcpy(&rt_bytes, buf + pos + 4, 4);
     pos += 8 + rt_bytes;
-    memcpy(&n_tlv, buf + pos + 8, 4);
-    pos += 12 + (unsigned long)n_tlv * 8;
+    memcpy(&n_tlv, buf + pos + 2 * sizeof(CL_Obj), 4);
+    pos += 2 * sizeof(CL_Obj) + 4 + (unsigned long)n_tlv * 2 * sizeof(CL_Obj);
     return pos;
 }
 
@@ -528,9 +528,9 @@ static unsigned long first_source_index_offset(const char *buf,
         memcpy(&code_len, buf + pos, 4);
         pos += 4 + (unsigned long)code_len;
         memcpy(&n_const, buf + pos, 2);
-        pos += 2 + (unsigned long)n_const * 4;
+        pos += 2 + (unsigned long)n_const * sizeof(CL_Obj);
         n_keys = (uint8_t)buf[pos];
-        pos += 1 + (unsigned long)n_keys * 6;
+        pos += 1 + (unsigned long)n_keys * (sizeof(CL_Obj) + 2);
         memcpy(&lm_count, buf + pos, 2);
         pos += 2 + (unsigned long)lm_count * sizeof(CL_LineEntry);
         memcpy(&idx, buf + pos, 2);

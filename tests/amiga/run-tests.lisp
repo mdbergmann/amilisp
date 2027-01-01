@@ -13694,6 +13694,11 @@ y" 1))
   (handler-case (progn (ext:%cpu-store-selftest 0) nil)
     (type-error () t)))
 
+; --- Integer arithmetic around the word boundaries (int-edges.lisp; the host
+; runs the same file, tests/test_int_edges.sh) ---
+(check "integer edges: 2^30, 2^31, 2^32, 2^62, 2^64" nil
+  (progn (load "tests/amiga/int-edges.lisp")
+         (funcall (find-symbol "IE-RUN" "INT-EDGES"))))
 (check "truncate most-negative-fixnum by -1" '(t t)
   (list (= (truncate most-negative-fixnum -1) (- most-negative-fixnum))
         (= (floor most-negative-fixnum -1) (- most-negative-fixnum))))

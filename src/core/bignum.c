@@ -122,8 +122,15 @@ static uint32_t bignum_mul_mag(const uint16_t *a, uint32_t a_len,
     return r_len;
 }
 
-/* Multiply a magnitude by a single small multiplier m (1 <= m <= 2^30,
- * i.e. a fixnum's magnitude) in ONE pass, straight into result[0..r_len).
+/* Limbs of a fixnum's magnitude. */
+#ifdef CL_OBJ64
+#define FIX_LIMBS 4
+#else
+#define FIX_LIMBS 2
+#endif
+
+/* Multiply a magnitude by a single small multiplier m (a fixnum's
+ * magnitude: 1 <= m <= 2^30, 2^62 under CL_OBJ64) in ONE pass, straight into result[0..r_len).
  * r_len must cover the product: the caller sizes it from the operands'
  * bit lengths, so the final carry always fits.  This is the shape of
  * (* bignum fixnum) -- factorial, digit accumulation in the reader and
@@ -131,9 +138,18 @@ static uint32_t bignum_mul_mag(const uint16_t *a, uint32_t a_len,
  * unpack and copy. */
 #ifdef __SIZEOF_INT128__
 __extension__ typedef unsigned __int128 cl_uint128;
+#elif defined(CL_OBJ64)
+#error "CL_OBJ64 needs a compiler with a 128-bit integer type"
 #endif
 
-static void bignum_mul_small(const uint16_t *a, uint32_t a_len, uint32_t m,
+/* Holds (2^32-1) * m + carry. */
+#ifdef CL_OBJ64
+typedef cl_uint128 cl_mulprod;
+#else
+typedef uint64_t cl_mulprod;
+#endif
+
+static void bignum_mul_small(const uint16_t *a, uint32_t a_len, CL_UFix m,
                              uint16_t *result, uint32_t r_len)
 {
     uint32_t i = 0;
@@ -157,16 +173,16 @@ static void bignum_mul_small(const uint16_t *a, uint32_t a_len, uint32_t m,
     }
 #endif
     for (; i + 1 < a_len; i += 2) {
-        uint64_t prod = (uint64_t)((uint32_t)a[i] | ((uint32_t)a[i + 1] << 16))
-                        * m + carry;
+        cl_mulprod prod = (cl_mulprod)((uint32_t)a[i] | ((uint32_t)a[i + 1] << 16))
+                          * m + carry;
         result[i]     = (uint16_t)(prod & 0xFFFF);
         result[i + 1] = (uint16_t)((prod >> 16) & 0xFFFF);
-        carry = prod >> 32;
+        carry = (uint64_t)(prod >> 32);
     }
     if (i < a_len) {
-        uint64_t prod = (uint64_t)a[i] * m + carry;
+        cl_mulprod prod = (cl_mulprod)a[i] * m + carry;
         result[i++] = (uint16_t)(prod & 0xFFFF);
-        carry = prod >> 16;
+        carry = (uint64_t)(prod >> 16);
     }
 #else
     /* 68020: 16x16->32 multiplies only, no 64-bit arithmetic.  With
@@ -207,6 +223,16 @@ static uint32_t bit_length32(uint32_t v)
     return n;
 #endif
 }
+
+/* The same for a fixnum's magnitude. */
+#ifdef CL_OBJ64
+static uint32_t bit_length_fix(CL_UFix v)
+{
+    return v ? 64u - (uint32_t)__builtin_clzll(v) : 0;
+}
+#else
+#define bit_length_fix(v) bit_length32(v)
+#endif
 
 #if defined(PLATFORM_POSIX) || defined(PLATFORM_WIN32)
 /* ================================================================
@@ -445,23 +471,30 @@ static uint32_t bignum_divmod(const uint16_t *a, uint32_t a_len,
 
 /* Convert fixnum or bignum to bignum limbs.
  * Returns a pointer to the bignum's limbs and sets *len and *sign.
- * For fixnums, stores limbs in tmp_buf (which must have 2 elements). */
+ * For fixnums, stores limbs in tmp_buf (which must have FIX_LIMBS elements). */
 static const uint16_t *to_limbs(CL_Obj obj, uint32_t *len, uint32_t *sign,
                                  uint16_t *tmp_buf)
 {
     if (CL_FIXNUM_P(obj)) {
-        int32_t val = CL_FIXNUM_VAL(obj);
-        uint32_t uval;
+        CL_Fix val = CL_FIXNUM_VAL(obj);
+        CL_UFix uval;
         if (val < 0) {
             *sign = 1;
-            uval = (uint32_t)(-(int32_t)val);
+            uval = (CL_UFix)(-val);
         } else {
             *sign = 0;
-            uval = (uint32_t)val;
+            uval = (CL_UFix)val;
         }
         tmp_buf[0] = (uint16_t)(uval & 0xFFFF);
+#ifdef CL_OBJ64
+        tmp_buf[1] = (uint16_t)((uval >> 16) & 0xFFFF);
+        tmp_buf[2] = (uint16_t)((uval >> 32) & 0xFFFF);
+        tmp_buf[3] = (uint16_t)(uval >> 48);
+        *len = (bit_length_fix(uval | 1) + 15) / 16;
+#else
         tmp_buf[1] = (uint16_t)(uval >> 16);
         *len = (tmp_buf[1] != 0) ? 2 : (tmp_buf[0] != 0 ? 1 : 1);
+#endif
         return tmp_buf;
     } else {
         CL_Bignum *bn = (CL_Bignum *)CL_OBJ_TO_PTR(obj);
@@ -475,8 +508,8 @@ CL_Obj cl_bignum_normalize(CL_Obj obj)
 {
     CL_Bignum *bn;
     uint32_t len;
-    uint32_t val;
-    int32_t sval;
+    CL_UFix val;
+    CL_Fix sval;
 
     if (!CL_BIGNUM_P(obj)) return obj;
 
@@ -493,6 +526,12 @@ CL_Obj cl_bignum_normalize(CL_Obj obj)
         val = bn->limbs[0];
     } else if (len == 2) {
         val = (uint32_t)bn->limbs[0] | ((uint32_t)bn->limbs[1] << 16);
+#ifdef CL_OBJ64
+    } else if (len <= 4) {
+        val = (uint64_t)bn->limbs[0] | ((uint64_t)bn->limbs[1] << 16)
+            | ((uint64_t)bn->limbs[2] << 32)
+            | (len == 4 ? (uint64_t)bn->limbs[3] << 48 : 0);
+#endif
     } else {
         return obj;  /* Too large for fixnum */
     }
@@ -501,25 +540,23 @@ CL_Obj cl_bignum_normalize(CL_Obj obj)
     if (val == 0) return CL_MAKE_FIXNUM(0);
 
     if (bn->sign == 0) {
-        /* Positive: must fit in CL_FIXNUM_MAX (0x3FFFFFFF) */
-        if (val <= (uint32_t)CL_FIXNUM_MAX)
-            return CL_MAKE_FIXNUM((int32_t)val);
+        /* Positive: must fit in CL_FIXNUM_MAX */
+        if (val <= (CL_UFix)CL_FIXNUM_MAX)
+            return CL_MAKE_FIXNUM((CL_Fix)val);
     } else {
-        /* Negative: must fit in -CL_FIXNUM_MIN (0x40000000) */
-        if (val <= (uint32_t)0x40000000u) {
-            sval = -(int32_t)val;
+        /* Negative: must fit in -CL_FIXNUM_MIN */
+        if (val <= CL_FIXNUM_MIN_MAG) {
+            sval = -(CL_Fix)val;
             return CL_MAKE_FIXNUM(sval);
         }
     }
     return obj;
 }
 
-/* Create a bignum from a 32-bit magnitude + sign (0 = non-negative).
- * The one place the 2-limb layout is built; the public int32/uint32
- * constructors are thin wrappers.  Returns a fixnum when the value fits
- * (fixnums are 31-bit signed: [CL_FIXNUM_MIN, CL_FIXNUM_MAX], and
- * -CL_FIXNUM_MIN == 0x40000000). */
-static CL_Obj bignum_from_uint32(uint32_t val, uint32_t sign)
+/* Create an integer from a one-word magnitude + sign (0 = non-negative).
+ * The one place the FIX_LIMBS layout is built; the public int32/uint32
+ * constructors are thin wrappers.  Returns a fixnum when the value fits. */
+static CL_Obj bignum_from_mag(CL_UFix val, uint32_t sign)
 {
     CL_Obj obj;
     CL_Bignum *bn;
@@ -527,29 +564,35 @@ static CL_Obj bignum_from_uint32(uint32_t val, uint32_t sign)
     if (val == 0) return CL_MAKE_FIXNUM(0);
 
     /* Check if fits in fixnum */
-    if (sign == 0 && val <= (uint32_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)val);
-    if (sign == 1 && val <= (uint32_t)0x40000000u)
-        return CL_MAKE_FIXNUM(-(int32_t)val);
+    if (sign == 0 && val <= (CL_UFix)CL_FIXNUM_MAX)
+        return CL_MAKE_FIXNUM((CL_Fix)val);
+    if (sign == 1 && val <= CL_FIXNUM_MIN_MAG)
+        return CL_MAKE_FIXNUM(-(CL_Fix)val);
 
-    obj = cl_make_bignum(2, sign);
+    obj = cl_make_bignum(FIX_LIMBS, sign);
     bn = (CL_Bignum *)CL_OBJ_TO_PTR(obj);
     bn->limbs[0] = (uint16_t)(val & 0xFFFF);
+#ifdef CL_OBJ64
+    bn->limbs[1] = (uint16_t)((val >> 16) & 0xFFFF);
+    bn->limbs[2] = (uint16_t)((val >> 32) & 0xFFFF);
+    bn->limbs[3] = (uint16_t)(val >> 48);
+#else
     bn->limbs[1] = (uint16_t)(val >> 16);
+#endif
     return cl_bignum_normalize(obj);
 }
 
 CL_Obj cl_bignum_from_int32(int32_t val)
 {
     uint32_t sign = val < 0 ? 1 : 0;
-    uint32_t uval = val < 0 ? (uint32_t)(-(int32_t)val) : (uint32_t)val;
-    return bignum_from_uint32(uval, sign);
+    uint32_t uval = val < 0 ? 0u - (uint32_t)val : (uint32_t)val;
+    return bignum_from_mag(uval, sign);
 }
 
 /* Create a bignum from unsigned 32-bit value (public, sign=0) */
 CL_Obj cl_bignum_from_uint32(uint32_t val)
 {
-    return bignum_from_uint32(val, 0);
+    return bignum_from_mag(val, 0);
 }
 
 /* Build a bignum from limb array, normalize */
@@ -683,7 +726,7 @@ static void complex_parts(CL_Obj x, CL_Obj *re, CL_Obj *im)
  * bignum_from_limbs runs, so no stale-offset window opens. */
 static CL_Obj bignum_addsub(CL_Obj a, CL_Obj b, int subtract)
 {
-    uint16_t ta[2], tb[2];
+    uint16_t ta[FIX_LIMBS], tb[FIX_LIMBS];
     uint32_t a_len, b_len, a_sign, b_sign;
     const uint16_t *al, *bl;
     uint16_t result_stack[256];
@@ -757,9 +800,9 @@ CL_Obj cl_arith_add(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
-        int32_t sum = va + vb;
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
+        CL_Fix sum = va + vb;
         if (sum >= CL_FIXNUM_MIN && sum <= CL_FIXNUM_MAX)
             return CL_MAKE_FIXNUM(sum);
         /* Overflow: fall through to bignum path */
@@ -794,9 +837,9 @@ CL_Obj cl_arith_sub(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
-        int32_t diff = va - vb;
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
+        CL_Fix diff = va - vb;
         if (diff >= CL_FIXNUM_MIN && diff <= CL_FIXNUM_MAX)
             return CL_MAKE_FIXNUM(diff);
     }
@@ -838,8 +881,15 @@ CL_Obj cl_arith_mul(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums, check for overflow */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
+#ifdef CL_OBJ64
+        CL_Fix prod;
+        if (!__builtin_mul_overflow(va, vb, &prod) &&
+            prod >= CL_FIXNUM_MIN && prod <= CL_FIXNUM_MAX)
+            return CL_MAKE_FIXNUM(prod);
+        goto bignum_mul;
+#else
         /* Use wider intermediate to detect overflow */
         uint32_t ua, ub;
         uint32_t prod_lo;
@@ -885,21 +935,22 @@ CL_Obj cl_arith_mul(CL_Obj a, CL_Obj b)
 
             /* Check fixnum range */
             if (!neg && prod_lo <= (uint32_t)CL_FIXNUM_MAX)
-                return CL_MAKE_FIXNUM((int32_t)prod_lo);
+                return CL_MAKE_FIXNUM((CL_Fix)prod_lo);
             if (neg && prod_lo <= (uint32_t)0x40000000u)
                 return CL_MAKE_FIXNUM(-(int32_t)prod_lo);
 
             /* Fits in uint32_t but not fixnum */
-            return bignum_from_uint32(prod_lo, neg ? 1 : 0);
+            return bignum_from_mag(prod_lo, neg ? 1 : 0);
         }
+#endif
     }
 
 bignum_mul:
     /* Bignum x fixnum: one pass into the result object itself. */
     if (CL_FIXNUM_P(a) != CL_FIXNUM_P(b)) {
         CL_Obj big = CL_FIXNUM_P(a) ? b : a;
-        int32_t v = CL_FIXNUM_VAL(CL_FIXNUM_P(a) ? a : b);
-        uint32_t m = v < 0 ? (uint32_t)(-v) : (uint32_t)v;
+        CL_Fix v = CL_FIXNUM_VAL(CL_FIXNUM_P(a) ? a : b);
+        CL_UFix m = v < 0 ? (CL_UFix)(-v) : (CL_UFix)v;
         CL_Bignum *bn = (CL_Bignum *)CL_OBJ_TO_PTR(big);
         uint32_t a_len = bn->length;
         uint32_t r_sign = bn->sign ^ (v < 0 ? 1u : 0u);
@@ -913,7 +964,7 @@ bignum_mul:
         /* The product has bits(a)+bits(m) bits, or one fewer: at most
          * one limb over, which the normalize below strips. */
         r_len = ((a_len - 1) * 16 + bit_length32(bn->limbs[a_len - 1])
-                 + bit_length32(m) + 15) / 16;
+                 + bit_length_fix(m) + 15) / 16;
 
         CL_GC_PROTECT(big);
         res = cl_make_bignum(r_len, r_sign);
@@ -925,7 +976,7 @@ bignum_mul:
     }
 
     {
-        uint16_t ta[2], tb[2];
+        uint16_t ta[FIX_LIMBS], tb[FIX_LIMBS];
         uint32_t a_len, b_len, a_sign, b_sign;
         const uint16_t *al, *bl;
         uint32_t r_sign;
@@ -1064,8 +1115,8 @@ CL_Obj cl_arith_truncate(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
         if (vb == 0) cl_error(CL_ERR_DIVZERO, "Division by zero");
         /* The one quotient out of range: CL_FIXNUM_MIN / -1. */
         if (vb == -1) return cl_arith_negate(a);
@@ -1073,7 +1124,7 @@ CL_Obj cl_arith_truncate(CL_Obj a, CL_Obj b)
     }
 
     {
-        uint16_t ta[2], tb[2];
+        uint16_t ta[FIX_LIMBS], tb[FIX_LIMBS];
         uint32_t a_len, b_len, a_sign, b_sign, r_sign;
         const uint16_t *al, *bl;
         uint16_t quot_stack[256], rem_stack[256];
@@ -1119,9 +1170,9 @@ CL_Obj cl_arith_mod(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
-        int32_t r;
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
+        CL_Fix r;
         if (vb == 0) cl_error(CL_ERR_DIVZERO, "Division by zero");
         r = va % vb;
         /* CL mod: result has same sign as divisor */
@@ -1131,7 +1182,7 @@ CL_Obj cl_arith_mod(CL_Obj a, CL_Obj b)
     }
 
     {
-        uint16_t ta[2], tb[2];
+        uint16_t ta[FIX_LIMBS], tb[FIX_LIMBS];
         uint32_t a_len, b_len, a_sign, b_sign;
         const uint16_t *al, *bl;
         uint16_t quot_stack[256], rem_stack[256];
@@ -1211,10 +1262,10 @@ CL_Obj cl_arith_negate(CL_Obj a)
         return cl_ratio_negate(a);
 
     if (CL_FIXNUM_P(a)) {
-        int32_t val = CL_FIXNUM_VAL(a);
+        CL_Fix val = CL_FIXNUM_VAL(a);
         /* CL_FIXNUM_MIN negated overflows fixnum range */
         if (val == CL_FIXNUM_MIN)
-            return bignum_from_uint32((uint32_t)0x40000000u, 0);
+            return bignum_from_mag(CL_FIXNUM_MIN_MAG, 0);
         return CL_MAKE_FIXNUM(-val);
     }
     {
@@ -1291,9 +1342,9 @@ CL_Obj cl_arith_abs(CL_Obj a)
         return cl_ratio_abs(a);
 
     if (CL_FIXNUM_P(a)) {
-        int32_t val = CL_FIXNUM_VAL(a);
+        CL_Fix val = CL_FIXNUM_VAL(a);
         if (val == CL_FIXNUM_MIN)
-            return bignum_from_uint32((uint32_t)0x40000000u, 0);
+            return bignum_from_mag(CL_FIXNUM_MIN_MAG, 0);
         return CL_MAKE_FIXNUM(val < 0 ? -val : val);
     }
     {
@@ -1326,15 +1377,15 @@ int cl_arith_compare(CL_Obj a, CL_Obj b)
 
     /* Fast path: both fixnums */
     if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-        int32_t va = CL_FIXNUM_VAL(a);
-        int32_t vb = CL_FIXNUM_VAL(b);
+        CL_Fix va = CL_FIXNUM_VAL(a);
+        CL_Fix vb = CL_FIXNUM_VAL(b);
         if (va < vb) return -1;
         if (va > vb) return 1;
         return 0;
     }
 
     {
-        uint16_t ta[2], tb[2];
+        uint16_t ta[FIX_LIMBS], tb[FIX_LIMBS];
         uint32_t a_len, b_len, a_sign, b_sign;
         const uint16_t *al, *bl;
 
@@ -1424,7 +1475,7 @@ static uint32_t bits16_at(uint32_t hi, uint32_t lo, int32_t off)
 /* |n| == (hi:lo) * 2^shift, for an integer n. */
 static int integer_mag_is(CL_Obj n, uint32_t hi, uint32_t lo, int32_t shift)
 {
-    uint16_t tmp[2];
+    uint16_t tmp[FIX_LIMBS];
     uint32_t len, sign, i;
     const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
     int32_t off = -shift;
@@ -1460,7 +1511,14 @@ static int real_key_equal(CL_Obj a, CL_Obj b)
 
     /* Float a against rational b. */
     d = cl_to_double(a);
+#ifdef CL_OBJ64
+    /* Exact: a 63-bit integer need not have a double of its own. */
+    if (CL_FIXNUM_P(b))
+        return CL_DOUBLE_IN_FIXNUM_RANGE(d) && (double)(CL_Fix)d == d &&
+               (CL_Fix)d == CL_FIXNUM_VAL(b);
+#else
     if (CL_FIXNUM_P(b)) return d == (double)CL_FIXNUM_VAL(b);
+#endif
     if (d == 0.0 || d != d || isinf(d)) return 0;
     double_parts(d, &hi, &lo, &e);
     if (CL_BIGNUM_P(b)) {
@@ -1519,7 +1577,7 @@ static uint32_t key_add(uint32_t x, uint32_t y)     /* x, y <= KEY_MOD */
 
 static uint32_t integer_residue(CL_Obj n)
 {
-    uint16_t tmp[2];
+    uint16_t tmp[FIX_LIMBS];
     uint32_t len, sign, r = 0;
     const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
     while (len > 0)
@@ -1530,7 +1588,7 @@ static uint32_t integer_residue(CL_Obj n)
 /* log2 of a positive integer that is a power of two, else -1. */
 static int32_t integer_log2(CL_Obj n)
 {
-    uint16_t tmp[2];
+    uint16_t tmp[FIX_LIMBS];
     uint32_t len, sign, i, top;
     int32_t k;
     const uint16_t *limbs = to_limbs(n, &len, &sign, tmp);
@@ -1546,8 +1604,13 @@ static int32_t integer_log2(CL_Obj n)
 static uint32_t real_key_hash(CL_Obj x)
 {
     if (CL_FIXNUM_P(x)) {
-        int32_t v = CL_FIXNUM_VAL(x);
+        CL_Fix v = CL_FIXNUM_VAL(x);
+#ifdef CL_OBJ64
+        uint32_t r = (uint32_t)((uint64_t)(v < 0 ? -v : v) % KEY_MOD);
+        return v < 0 && r != 0 ? KEY_MOD - r : r;
+#else
         return v >= 0 ? (uint32_t)v : KEY_MOD - (uint32_t)(-v);
+#endif
     }
     if (CL_BIGNUM_P(x)) return integer_residue(x);
     if (CL_RATIO_P(x)) {
@@ -1756,11 +1819,11 @@ CL_Obj cl_arith_gcd(CL_Obj a, CL_Obj b)
         CL_Obj temp;
         /* Compute remainder (truncate, not mod — but since both positive, same) */
         if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-            int32_t va = CL_FIXNUM_VAL(a);
-            int32_t vb = CL_FIXNUM_VAL(b);
+            CL_Fix va = CL_FIXNUM_VAL(a);
+            CL_Fix vb = CL_FIXNUM_VAL(b);
             temp = CL_MAKE_FIXNUM(va % vb);
         } else {
-            uint16_t ta2[2], tb2[2];
+            uint16_t ta2[FIX_LIMBS], tb2[FIX_LIMBS];
             uint32_t a_len2, b_len2, a_sign2, b_sign2;
             const uint16_t *al2, *bl2;
             uint16_t quot_stack[256], rem_stack[256];
@@ -1909,15 +1972,15 @@ int cl_arith_integer_length(CL_Obj n)
     int bits;
 
     if (CL_FIXNUM_P(n)) {
-        int32_t val = CL_FIXNUM_VAL(n);
-        uint32_t uval;
+        CL_Fix val = CL_FIXNUM_VAL(n);
+        CL_UFix uval;
         if (val == 0) return 0;
         if (val < 0) {
             /* For negative: integer-length of (lognot n) = integer-length of (-n - 1) */
             if (val == -1) return 0;
-            uval = (uint32_t)(-(int32_t)(val + 1));
+            uval = (CL_UFix)(-(val + 1));
         } else {
-            uval = (uint32_t)val;
+            uval = (CL_UFix)val;
         }
         bits = 0;
         while (uval) { bits++; uval >>= 1; }
@@ -1955,12 +2018,22 @@ int cl_arith_integer_length(CL_Obj n)
     return bits;
 }
 
+/* A shift count beyond 30 bits in either direction.  In the 32-bit layout
+ * that is exactly a bignum. */
+#ifdef CL_OBJ64
+#define ASH_COUNT_HUGE(c) (!CL_FIXNUM_P(c) || \
+                           CL_FIXNUM_VAL(c) > 0x3FFFFFFF || \
+                           CL_FIXNUM_VAL(c) < -0x40000000)
+#else
+#define ASH_COUNT_HUGE(c) (!CL_FIXNUM_P(c))
+#endif
+
 CL_Obj cl_arith_ash(CL_Obj n, CL_Obj count)
 {
     int shift;
 
     check_integer(n, "ASH");
-    if (!CL_FIXNUM_P(count)) {
+    if (ASH_COUNT_HUGE(count)) {
         /* Bignum shift count: positive shift would create a result far
          * larger than any reasonable arena; negative shift floors to 0
          * (non-negative n) or -1 (negative n). */
@@ -1972,7 +2045,7 @@ CL_Obj cl_arith_ash(CL_Obj n, CL_Obj count)
         cl_error(CL_ERR_TYPE, "ASH: shift count too large for left shift");
     }
 
-    shift = CL_FIXNUM_VAL(count);
+    shift = (int)CL_FIXNUM_VAL(count);
 
     if (shift == 0) return n;
 
@@ -1983,27 +2056,35 @@ CL_Obj cl_arith_ash(CL_Obj n, CL_Obj count)
      * up heavily on profiles of code that does small-integer bit
      * twiddling (sento queue indexing, hash mixing). */
     if (CL_FIXNUM_P(n)) {
-        int32_t v = CL_FIXNUM_VAL(n);
+        CL_Fix v = CL_FIXNUM_VAL(n);
         if (v == 0) return CL_MAKE_FIXNUM(0);
         if (shift < 0) {
             /* Right shift: floor-toward-neg-inf.  C signed >> is
              * arithmetic on every target we build for (gcc on
              * x86_64/arm64/m68k). */
             int s = -shift;
-            if (s >= 31) return v < 0 ? CL_MAKE_FIXNUM(-1) : CL_MAKE_FIXNUM(0);
+            if (s >= CL_FIXNUM_BITS) return v < 0 ? CL_MAKE_FIXNUM(-1) : CL_MAKE_FIXNUM(0);
             return CL_MAKE_FIXNUM(v >> s);
         }
+#ifdef CL_OBJ64
+        if (shift < CL_FIXNUM_BITS) {
+            CL_Fix top = v >> (CL_FIXNUM_BITS - 1 - shift);
+            if (top == 0 || top == -1)
+                return CL_MAKE_FIXNUM(v * ((CL_Fix)1 << shift));
+        }
+#else
         if (shift < 31) {
             int64_t r = (int64_t)v << shift;
             if (r >= CL_FIXNUM_MIN && r <= CL_FIXNUM_MAX)
-                return CL_MAKE_FIXNUM((int32_t)r);
+                return CL_MAKE_FIXNUM((CL_Fix)r);
         }
+#endif
         /* Overflows fixnum — fall through to bignum path. */
     }
 
     if (shift > 0) {
         /* Left shift */
-        uint16_t tn[2];
+        uint16_t tn[FIX_LIMBS];
         uint32_t n_len, n_sign;
         const uint16_t *nl;
         uint32_t word_shift = (uint32_t)shift / 16;
@@ -2044,7 +2125,7 @@ CL_Obj cl_arith_ash(CL_Obj n, CL_Obj count)
         return res;
     } else {
         /* Right shift (arithmetic: toward negative infinity) */
-        uint16_t tn[2];
+        uint16_t tn[FIX_LIMBS];
         uint32_t n_len, n_sign;
         const uint16_t *nl;
         uint32_t word_shift = (uint32_t)(-shift) / 16;
@@ -2115,7 +2196,7 @@ CL_Obj cl_arith_ash(CL_Obj n, CL_Obj count)
 static uint32_t to_twos_complement(CL_Obj n, uint16_t *buf, uint32_t buf_size,
                                     int *is_negative)
 {
-    uint16_t tn[2];
+    uint16_t tn[FIX_LIMBS];
     uint32_t n_len, n_sign;
     const uint16_t *nl;
     uint32_t i, len;
@@ -2201,7 +2282,7 @@ static CL_Obj bignum_bitop(CL_Obj a, CL_Obj b, BignumBitop op, const char *name)
      * 2026-09 operands past 2,048 bits were silently truncated here;
      * tests/test_bignum.c bitops_over_2048_bits). */
     {
-        uint16_t t[2];
+        uint16_t t[FIX_LIMBS];
         uint32_t la, lb, s;
         to_limbs(a, &la, &s, t);
         to_limbs(b, &lb, &s, t);
@@ -2288,8 +2369,8 @@ int cl_arith_logcount(CL_Obj n)
 {
     /* For positive: count 1-bits. For negative: count 0-bits (= popcount of ~n = popcount of lognot(n)). */
     if (CL_FIXNUM_P(n)) {
-        int32_t val = CL_FIXNUM_VAL(n);
-        uint32_t uval = (val < 0) ? (uint32_t)~val : (uint32_t)val;
+        CL_Fix val = CL_FIXNUM_VAL(n);
+        CL_UFix uval = (val < 0) ? (CL_UFix)~val : (CL_UFix)val;
         int c = 0;
         while (uval) { uval &= uval - 1; c++; }
         return c;
@@ -2324,8 +2405,8 @@ int cl_arith_logbitp(int index, CL_Obj integer)
     if (index < 0) return 0;
 
     if (CL_FIXNUM_P(integer)) {
-        int32_t val = CL_FIXNUM_VAL(integer);
-        if (index >= 31) return val < 0 ? 1 : 0; /* sign extension */
+        CL_Fix val = CL_FIXNUM_VAL(integer);
+        if (index >= CL_FIXNUM_BITS) return val < 0 ? 1 : 0; /* sign extension */
         return (val >> index) & 1;
     }
     {
@@ -2460,8 +2541,8 @@ void cl_bignum_init(void)
 
     /* Array limit constants (CL spec minimums: rank>=8, dim>=1024, total>=1024) */
     def_const("ARRAY-RANK-LIMIT", 16, 256, NULL);
-    def_const("ARRAY-DIMENSION-LIMIT", 21, (1 << 20), NULL);    /* ~1M elements per dim */
-    def_const("ARRAY-TOTAL-SIZE-LIMIT", 22, (1 << 20), NULL);   /* ~1M total elements */
+    def_const("ARRAY-DIMENSION-LIMIT", 21, (int32_t)CL_ARRAY_DIMENSION_LIMIT, NULL);
+    def_const("ARRAY-TOTAL-SIZE-LIMIT", 22, (int32_t)CL_ARRAY_TOTAL_SIZE_LIMIT, NULL);
 
     /* CHAR-CODE-LIMIT — upper exclusive bound on char-code values */
 #ifdef CL_WIDE_STRINGS

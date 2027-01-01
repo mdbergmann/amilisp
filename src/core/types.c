@@ -162,7 +162,7 @@ const char *cl_obj_brief(CL_Obj obj, char *buf, int bufsize)
     if (CL_NULL_P(obj)) { strcpy(buf, "NIL"); return buf; }
     if (obj == CL_UNBOUND) { strcpy(buf, "#<unbound>"); return buf; }
     if (CL_FIXNUM_P(obj)) {
-        snprintf(buf, bufsize, "%ld", (long)CL_FIXNUM_VAL(obj));
+        snprintf(buf, bufsize, "%" CL_PRI_FIX, CL_FIX_ARG(CL_FIXNUM_VAL(obj)));
         return buf;
     }
     if (CL_CHAR_P(obj)) {

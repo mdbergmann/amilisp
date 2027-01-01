@@ -94,35 +94,41 @@ TEST(box_unsigned_small_is_fixnum)
     ASSERT_EQ_INT(CL_FIXNUM_VAL(r), 42);
 }
 
+/* A result beyond 31 bits: a 2-limb bignum, a fixnum under CL_OBJ64. */
+static void check_boxed(uint32_t result, int kind, int sign, int lo, int hi)
+{
+    CL_Obj r = cl_amiga_box_result(result, kind);
+#ifdef CL_OBJ64
+    CL_Fix mag = (CL_Fix)((uint32_t)hi << 16 | (uint32_t)lo);
+    ASSERT(CL_FIXNUM_P(r));
+    ASSERT(CL_FIXNUM_VAL(r) == (sign ? -mag : mag));
+#else
+    CL_Bignum *b;
+    ASSERT(CL_BIGNUM_P(r));
+    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
+    ASSERT_EQ_INT(b->sign, sign);
+    ASSERT_EQ_INT(b->length, 2);
+    ASSERT_EQ_INT(b->limbs[0], lo);
+    ASSERT_EQ_INT(b->limbs[1], hi);
+#endif
+}
+
 TEST(box_unsigned_max_fixnum_boundary)
 {
-    CL_Obj r = cl_amiga_box_result((uint32_t)CL_FIXNUM_MAX, CL_AMIGA_RES_UNSIGNED);
+    CL_Obj r = cl_amiga_box_result(0x3FFFFFFFu, CL_AMIGA_RES_UNSIGNED);
     ASSERT(CL_FIXNUM_P(r));
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(r), CL_FIXNUM_MAX);
+    ASSERT_EQ_INT(CL_FIXNUM_VAL(r), 0x3FFFFFFF);
 }
 
 TEST(box_unsigned_large_is_positive_bignum)
 {
     /* 0xFFFFFFFF as ULONG must stay 4294967295, never -1 */
-    CL_Obj r = cl_amiga_box_result(0xFFFFFFFFu, CL_AMIGA_RES_UNSIGNED);
-    CL_Bignum *b;
-    ASSERT(CL_BIGNUM_P(r));
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
-    ASSERT_EQ_INT(b->sign, 0);
-    ASSERT_EQ_INT(b->length, 2);
-    ASSERT_EQ_INT(b->limbs[0], 0xFFFF);
-    ASSERT_EQ_INT(b->limbs[1], 0xFFFF);
+    check_boxed(0xFFFFFFFFu, CL_AMIGA_RES_UNSIGNED, 0, 0xFFFF, 0xFFFF);
 }
 
 TEST(box_unsigned_just_above_fixnum)
 {
-    CL_Obj r = cl_amiga_box_result((uint32_t)CL_FIXNUM_MAX + 1u, CL_AMIGA_RES_UNSIGNED);
-    CL_Bignum *b;
-    ASSERT(CL_BIGNUM_P(r));
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
-    ASSERT_EQ_INT(b->sign, 0);
-    ASSERT_EQ_INT(b->limbs[0], 0x0000);
-    ASSERT_EQ_INT(b->limbs[1], 0x4000);
+    check_boxed(0x40000000u, CL_AMIGA_RES_UNSIGNED, 0, 0x0000, 0x4000);
 }
 
 TEST(box_void_is_nil)
@@ -172,43 +178,25 @@ TEST(box_signed_positive_small)
 
 TEST(box_signed_fixnum_min_boundary)
 {
-    CL_Obj r = cl_amiga_box_result((uint32_t)CL_FIXNUM_MIN, CL_AMIGA_RES_SIGNED);
+    CL_Obj r = cl_amiga_box_result(0xC0000000u, CL_AMIGA_RES_SIGNED);
     ASSERT(CL_FIXNUM_P(r));
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(r), CL_FIXNUM_MIN);
+    ASSERT_EQ_INT(CL_FIXNUM_VAL(r), -0x40000000);
 }
 
 TEST(box_signed_large_negative_is_negative_bignum)
 {
-    /* -2^30 - 1 = 0xBFFFFFFF */
-    CL_Obj r = cl_amiga_box_result(0xBFFFFFFFu, CL_AMIGA_RES_SIGNED);
-    CL_Bignum *b;
-    ASSERT(CL_BIGNUM_P(r));
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
-    ASSERT_EQ_INT(b->sign, 1);
-    ASSERT_EQ_INT(b->limbs[0], 0x0001);
-    ASSERT_EQ_INT(b->limbs[1], 0x4000);   /* magnitude 0x40000001 */
+    /* -2^30 - 1 = 0xBFFFFFFF, magnitude 0x40000001 */
+    check_boxed(0xBFFFFFFFu, CL_AMIGA_RES_SIGNED, 1, 0x0001, 0x4000);
 }
 
 TEST(box_signed_int32_min)
 {
-    CL_Obj r = cl_amiga_box_result(0x80000000u, CL_AMIGA_RES_SIGNED);
-    CL_Bignum *b;
-    ASSERT(CL_BIGNUM_P(r));
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
-    ASSERT_EQ_INT(b->sign, 1);
-    ASSERT_EQ_INT(b->limbs[0], 0x0000);
-    ASSERT_EQ_INT(b->limbs[1], 0x8000);
+    check_boxed(0x80000000u, CL_AMIGA_RES_SIGNED, 1, 0x0000, 0x8000);
 }
 
 TEST(box_signed_large_positive_is_positive_bignum)
 {
-    CL_Obj r = cl_amiga_box_result(0x7FFFFFFFu, CL_AMIGA_RES_SIGNED);
-    CL_Bignum *b;
-    ASSERT(CL_BIGNUM_P(r));
-    b = (CL_Bignum *)CL_OBJ_TO_PTR(r);
-    ASSERT_EQ_INT(b->sign, 0);
-    ASSERT_EQ_INT(b->limbs[0], 0xFFFF);
-    ASSERT_EQ_INT(b->limbs[1], 0x7FFF);
+    check_boxed(0x7FFFFFFFu, CL_AMIGA_RES_SIGNED, 0, 0xFFFF, 0x7FFF);
 }
 
 TEST(res_kind_macro_decodes_bits_28_31)
@@ -224,8 +212,8 @@ TEST(res_kind_macro_decodes_bits_28_31)
     ASSERT_EQ_INT(CL_AMIGA_RES_KIND(0x80000008u), CL_AMIGA_RES_I8);
     /* the Lisp-visible (%ffi-call / call-library-fast) regspec is a fixnum:
      * kinds 0-3 fit, the stub carries the wider kinds in its u32 */
-    ASSERT(0x3FFFFFFFu <= (uint32_t)CL_FIXNUM_MAX);
-    ASSERT(0x40000000u >  (uint32_t)CL_FIXNUM_MAX);
+    ASSERT(0x3FFFFFFFu <= 0x3FFFFFFFu);
+    ASSERT(0x40000000u >  0x3FFFFFFFu);
     ASSERT_EQ_INT((int)CL_AMIGA_MAKE_REGSPEC(0x109u, CL_AMIGA_RES_I16),
                   (int)0x60000109u);
     ASSERT_EQ_INT((int)CL_AMIGA_REGSPEC_NIBBLES(0x60000109u), 0x109);

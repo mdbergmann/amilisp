@@ -54,12 +54,18 @@ static CL_Obj bi_random(CL_Obj *args, int n)
 
     /* Integer limit (fixnum) */
     if (CL_FIXNUM_P(limit)) {
-        int32_t lim = CL_FIXNUM_VAL(limit);
+        CL_Fix lim = CL_FIXNUM_VAL(limit);
         uint32_t r;
         if (lim <= 0)
             cl_signal_type_error(limit, "(INTEGER 1 *)", "RANDOM");
         r = xorshift128_next(rs);
-        return CL_MAKE_FIXNUM((int32_t)(r % (uint32_t)lim));
+#ifdef CL_OBJ64
+        if (lim > (CL_Fix)UINT32_MAX) {
+            uint64_t wide = ((uint64_t)xorshift128_next(rs) << 32) | r;
+            return CL_MAKE_FIXNUM((CL_Fix)(wide % (uint64_t)lim));
+        }
+#endif
+        return CL_MAKE_FIXNUM((CL_Fix)(r % (uint32_t)lim));
     }
 
     /* Integer limit (bignum) */

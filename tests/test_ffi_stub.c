@@ -109,10 +109,11 @@ TEST(make_stub_sets_fields_and_is_a_function)
     ASSERT(CL_FUNCTION_OBJ_P(stub));
     ASSERT(!CL_FUNCTION_P(stub));
     ASSERT(!CL_CLOSURE_P(stub));
-    /* 20 bytes of payload; the allocator rounds the block to CL_ALIGN */
-    ASSERT_EQ_INT((int)sizeof(CL_FfiStub), 20);
-    ASSERT((int)CL_HDR_SIZE(CL_OBJ_TO_PTR(stub)) >= 20 &&
-           (int)CL_HDR_SIZE(CL_OBJ_TO_PTR(stub)) <= 24);
+    /* 20 bytes (32 under CL_OBJ64); the allocator rounds the block to
+     * CL_ALIGN */
+    ASSERT_EQ_INT((int)sizeof(CL_FfiStub), sizeof(CL_Obj) == 8 ? 32 : 20);
+    ASSERT(CL_HDR_SIZE(CL_OBJ_TO_PTR(stub)) >= sizeof(CL_FfiStub) &&
+           CL_HDR_SIZE(CL_OBJ_TO_PTR(stub)) <= sizeof(CL_FfiStub) + 4);
     fs = (CL_FfiStub *)CL_OBJ_TO_PTR(stub);
     ASSERT(fs->name == name);
     ASSERT(fs->aux == base);

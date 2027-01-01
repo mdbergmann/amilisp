@@ -405,7 +405,7 @@ static CL_Obj ht_eq_lookup(CL_Obj ht_obj, CL_Obj key)
     if (!CL_HASHTABLE_P(ht_obj)) return CL_NIL;
 
     ht = (CL_Hashtable *)CL_OBJ_TO_PTR(ht_obj);
-    hash = (uint32_t)key;
+    hash = CL_OBJ_HASH32(key);
     hash ^= hash >> 16;
     hash *= 0x45d9f3bU;
     hash ^= hash >> 16;
@@ -628,9 +628,24 @@ static uint32_t layout_hash_obj(uint32_t h, CL_Obj obj, int depth)
 {
     for (;;) {
         if (CL_NULL_P(obj)) return layout_hash_byte(h, 3);
-        if (CL_FIXNUM_P(obj))
+        if (CL_FIXNUM_P(obj)) {
+#ifdef CL_OBJ64
+            /* Past 31 bits: as the bignum it is in the 32-bit layout. */
+            CL_Fix v = CL_FIXNUM_VAL(obj);
+            if (v > 0x3FFFFFFF || v < -0x40000000) {
+                uint64_t mag = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v, m;
+                uint32_t n = 0;
+                for (m = mag; m; m >>= 16) n++;
+                h = layout_hash_u32(layout_hash_byte(h, 14), v < 0);
+                h = layout_hash_u32(h, n);
+                for (m = mag; m; m >>= 16)
+                    h = layout_hash_u32(h, (uint32_t)(m & 0xFFFF));
+                return h;
+            }
+#endif
             return layout_hash_u32(layout_hash_byte(h, 1),
                                    (uint32_t)CL_FIXNUM_VAL(obj));
+        }
         if (CL_CHAR_P(obj))
             return layout_hash_u32(layout_hash_byte(h, 2),
                                    (uint32_t)CL_CHAR_VAL(obj));

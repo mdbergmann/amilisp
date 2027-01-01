@@ -43,6 +43,16 @@ PTHREAD_FLAGS = -pthread
 endif
 endif
 
+# The object word (specs/obj64.md): `make host OBJ64=1` builds the 64-bit layout
+# (63-bit fixnums) on a 64-bit host, interpreter only, in its own BUILDDIR.  Its
+# FASL cache and heap images are its own too; lib/*.fasl and everything shipped for the Amiga come from the default build.
+OBJ64 ?=
+ifneq (,$(filter-out 0,$(OBJ64)))
+OBJ64_DEF := -DCL_OBJ64
+OBJ64_SUFFIX := -obj64
+override JIT := 0
+endif
+
 # The AArch64 template JIT (specs/native-backend-a64.md): arm64 macOS and
 # arm64 Linux hosts build it by default; `make host JIT=0` builds the
 # interpreter only.
@@ -62,19 +72,22 @@ GC ?= classic
 ifeq ($(GC),classic)
 GC_DEF  := -DCL_GC_CLASSIC
 GC_SRC   = $(SRCDIR)/core/gc_classic.c
-GC_DIR_SUFFIX :=
+GC_DIR_SUFFIX := $(OBJ64_SUFFIX)
+ifdef OBJ64_DEF
+BUILDDIR = build/host-obj64
+endif
 else ifeq ($(GC),immix)
 GC_DEF  := -DCL_GC_IMMIX
 GC_SRC   = $(SRCDIR)/core/gc_immix.c
-BUILDDIR = build/host-immix
+BUILDDIR = build/host-immix$(OBJ64_SUFFIX)
 # The dedicated debug builds below (gc-stress, memleak, race) get their own
 # directories too: their objects carry the backend define.
-GC_DIR_SUFFIX := -immix
+GC_DIR_SUFFIX := -immix$(OBJ64_SUFFIX)
 else
 $(error GC=$(GC): unknown GC backend (classic or immix))
 endif
 
-CFLAGS_HOST = -std=c99 -D_GNU_SOURCE -Wall -Wextra -Wpedantic -g -O3 -flto $(PLATFORM_DEF) $(JIT_DEF) $(GC_DEF) -DCL_WIDE_STRINGS $(PTHREAD_FLAGS) $(FFI_CFLAGS) $(DEBUG_FLAGS)
+CFLAGS_HOST = -std=c99 -D_GNU_SOURCE -Wall -Wextra -Wpedantic -g -O3 -flto $(PLATFORM_DEF) $(JIT_DEF) $(GC_DEF) $(OBJ64_DEF) -DCL_WIDE_STRINGS $(PTHREAD_FLAGS) $(FFI_CFLAGS) $(DEBUG_FLAGS)
 HOST_LIBS   = -lm $(PTHREAD_FLAGS) $(FFI_LIBS) $(PLATFORM_LIBS)
 
 # Test builds deliberately drop -flto and use -O1 instead of -O3.  The shipped
@@ -85,7 +98,7 @@ HOST_LIBS   = -lm $(PTHREAD_FLAGS) $(FFI_LIBS) $(PLATFORM_LIBS)
 # fast enough for the suite (gc-stress, which needs the optimized binary, builds
 # its own -O3 amilisp separately and is unaffected).  Test objects live in their
 # own tree so they never clash with the -O3 -flto objects linked into amilisp.
-CFLAGS_TEST = -std=c99 -D_GNU_SOURCE -Wall -Wextra -Wpedantic -g -O1 $(PLATFORM_DEF) $(JIT_DEF) $(GC_DEF) -DCL_WIDE_STRINGS $(PTHREAD_FLAGS) $(FFI_CFLAGS) $(DEBUG_FLAGS)
+CFLAGS_TEST = -std=c99 -D_GNU_SOURCE -Wall -Wextra -Wpedantic -g -O1 $(PLATFORM_DEF) $(JIT_DEF) $(GC_DEF) $(OBJ64_DEF) -DCL_WIDE_STRINGS $(PTHREAD_FLAGS) $(FFI_CFLAGS) $(DEBUG_FLAGS)
 
 SRCDIR   = src
 BUILDDIR ?= build/host
@@ -307,7 +320,7 @@ test_batch test_repl_values test_repl_paste test_banner test_color test_boot_log
                 test_compile_file_stderr test_fasl_cache_dir test_fasl_struct_deps test_fasl_literal_identity test_make_load_form test_language_gaps \
                 test_struct_slot_access test_defconstant_fasl test_peephole_diff \
                 test_tier4_phase1 test_tier4_phase2 test_tier4_phase3 test_local_inline \
-                test_scan_opcodes test_runtime_forms test_compiler_buffers test_room_percent \
+                test_int_edges test_obj64 test_scan_opcodes test_runtime_forms test_compiler_buffers test_room_percent \
                 test_defvar_special_fasl test_defvar_init_once_fasl test_stack_depth test_argv_utf8 \
                 test_command_line_args \
                 test_utf8_filenames test_image test_executable test_boot_image_scripts test_install_layout \
@@ -425,6 +438,10 @@ endif
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_local_inline.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_tier4_phase3 (AMILISP_GC_STRESS=1, forced compaction) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_tier4_phase3.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
+	@echo "--- test_int_edges (AMILISP_GC_STRESS=1, forced compaction: bignum operands and results move) ---"
+	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_int_edges.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
+	@echo "--- test_obj64 (AMILISP_GC_STRESS=1, forced compaction: wide integers in cells, tables, FASLs and images) ---"
+	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_obj64.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_scan_opcodes (AMILISP_GC_STRESS=1, forced compaction) ---"
 	@$(TEST_TMPDIR_ENV) AMILISP_GC_STRESS=1 sh $(TEST_SRCDIR)/test_scan_opcodes.sh $(GC_STRESS_BUILDDIR)/amilisp$(EXE)
 	@echo "--- test_runtime_forms (AMILISP_GC_STRESS=1, forced compaction) ---"
@@ -640,6 +657,10 @@ gen-amiga-bindings: $(HOST_BIN)
 # Both files are read in COMMON-LISP, as a boot from source reads them.  Read in
 # CL-USER they leave every variable name there (TEST, SCAN, DATE, ...), and
 # USE-PACKAGE of a library that exports one is a name conflict.
+ifdef OBJ64_DEF
+fasl:
+	@echo "=== lib/*.fasl is built by the default (32-bit object word) host binary; OBJ64=1 loads it as it is ==="
+else
 fasl: $(HOST_BIN)
 	@echo "=== Compiling boot.lisp → lib/boot.fasl ==="
 	AMILISP_FASL_PORTABLE=1 $(HOST_BIN) --no-userinit --heap 24M \
@@ -651,6 +672,7 @@ fasl: $(HOST_BIN)
 		--eval '(in-package :cl)' \
 		--eval '(compile-file "lib/clos.lisp" :output-file "lib/clos.fasl")' \
 		--eval '(cl-user::quit)'
+endif
 
 # Precompile lib/amiga/** (the curated modules, AMIGA.REACTION and the
 # generated raw OS bindings) next to their sources, so an Amiga run -- the

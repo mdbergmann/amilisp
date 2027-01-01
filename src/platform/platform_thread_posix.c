@@ -402,6 +402,14 @@ int platform_atomic_cas(volatile uint32_t *ptr, uint32_t expected,
     return __sync_bool_compare_and_swap(ptr, expected, desired) ? 1 : 0;
 }
 
+#if UINTPTR_MAX > 0xFFFFFFFFu
+int platform_atomic_cas64(volatile uint64_t *ptr, uint64_t expected,
+                          uint64_t desired)
+{
+    return __sync_bool_compare_and_swap(ptr, expected, desired) ? 1 : 0;
+}
+#endif
+
 void platform_memory_barrier(void)
 {
     __sync_synchronize();

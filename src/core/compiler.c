@@ -832,6 +832,13 @@ static int fold_in_fixnum_range(int64_t v)
     return v >= (int64_t)CL_FIXNUM_MIN && v <= (int64_t)CL_FIXNUM_MAX;
 }
 
+/* *OUT = A * B for two fixnums; 0 when the product overflows int64. */
+#ifdef CL_OBJ64
+#define fold_mul(a, b, out) (!__builtin_mul_overflow((a), (b), (out)))
+#else
+#define fold_mul(a, b, out) (*(out) = (a) * (b), 1)
+#endif
+
 /* Attempt compile-time evaluation of FORM.  On success stores the value
  * (a fixnum, T, NIL, or a quoted literal) in *out and returns 1; on any
  * doubt returns 0 and the caller emits the form normally.  Never
@@ -886,7 +893,7 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
         if (!CL_FIXNUM_P(v)) return 0;
         r = (int64_t)CL_FIXNUM_VAL(v) + (op == FOLD_1PLUS ? 1 : -1);
         if (!fold_in_fixnum_range(r)) return 0;
-        *out = CL_MAKE_FIXNUM((int32_t)r);
+        *out = CL_MAKE_FIXNUM((CL_Fix)r);
         return 1;
     }
 
@@ -903,21 +910,21 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
         count = CL_FIXNUM_INT32(vc);
         if (count >= 0) {
             /* Left shift via multiply — shifting a negative int64 is UB.
-             * count > 30 can only stay in fixnum range for n == 0; keep
+             * A wider count can only stay in fixnum range for n == 0; keep
              * the guard simple and decline (runtime handles bignums). */
-            if (count > 30) return 0;
-            r = n * ((int64_t)1 << count);
+            if (count > CL_FIXNUM_BITS - 1) return 0;
+            if (!fold_mul(n, (int64_t)1 << count, &r)) return 0;
         } else {
             /* ASH right shift is floor division by 2^|count| (CLHS),
              * exact for negative n too. */
             int32_t k = -count;
             int64_t d;
-            if (k > 62) k = 62;  /* |n| < 2^31: result is already 0 / -1 */
+            if (k > 62) k = 62;  /* |n| <= 2^62: result is already 0 / -1 */
             d = (int64_t)1 << k;
             r = (n >= 0) ? n / d : (n - (d - 1)) / d;
         }
         if (!fold_in_fixnum_range(r)) return 0;
-        *out = CL_MAKE_FIXNUM((int32_t)r);
+        *out = CL_MAKE_FIXNUM((CL_Fix)r);
         return 1;
     }
 
@@ -945,7 +952,7 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
             x = CL_FIXNUM_VAL(v);
             switch (op) {
             case FOLD_ADD:    acc += x; break;
-            case FOLD_MUL:    acc *= x; break;
+            case FOLD_MUL:    if (!fold_mul(acc, x, &acc)) return 0; break;
             case FOLD_LOGAND: acc &= x; break;
             case FOLD_LOGIOR: acc |= x; break;
             case FOLD_LOGXOR: acc ^= x; break;
@@ -967,8 +974,8 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
                 break;
             }
             /* Immediate range check keeps the int64 arithmetic exact:
-             * operands are 31-bit, so one op on an in-range accumulator
-             * cannot overflow int64, and an out-of-range accumulator
+             * one + or - of two fixnums cannot overflow int64 (nor can a *
+             * of two 31-bit ones; fold_mul checks the 63-bit case), and an out-of-range accumulator
              * aborts folding before the next op. */
             if (is_arith && !fold_in_fixnum_range(acc)) return 0;
             n++;
@@ -982,12 +989,12 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
                 if (n == 1) {
                     int64_t r = -acc;
                     if (!fold_in_fixnum_range(r)) return 0;
-                    *out = CL_MAKE_FIXNUM((int32_t)r);
+                    *out = CL_MAKE_FIXNUM((CL_Fix)r);
                     return 1;
                 }
             }
             /* (+) => 0, (*) => 1, (logand) => -1, ... are all valid CL */
-            *out = CL_MAKE_FIXNUM((int32_t)acc);
+            *out = CL_MAKE_FIXNUM((CL_Fix)acc);
             return 1;
         }
         if (n == 0) return 0;  /* (=) etc. is a program error */

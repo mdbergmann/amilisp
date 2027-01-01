@@ -459,7 +459,7 @@ TEST(read_ratio_zero_num)
 TEST(read_ratio_large)
 {
     /* Large numerator/denominator (bignum territory) */
-    CL_Obj r = reads("1000000000000/3");
+    CL_Obj r = reads("100000000000000000000/3");
     ASSERT(CL_RATIO_P(r));
     ASSERT(CL_BIGNUM_P(cl_numerator(r)));
     ASSERT_EQ(cl_denominator(r), CL_MAKE_FIXNUM(3));
@@ -697,11 +697,16 @@ TEST(eval_ratio_bignum_mixed)
    in the full runtime is what fills the heap).  With it the result is
    deterministic: pre-fix returns a non-zero failure count (observed: 4),
    post-fix returns 0. */
+#ifdef CL_OBJ64
+#define WORD_BYTES "8"
+#else
+#define WORD_BYTES "4"
+#endif
 TEST(eval_ratio_compare_gc_safe_under_pressure)
 {
     ASSERT_STR_EQ(eval_print(
         "(let ((fails 0)"
-        "      (*filler* (make-array 500000 :initial-element 1)))"
+        "      (*filler* (make-array (floor 2000000 " WORD_BYTES ") :initial-element 1)))"
         "  (declare (ignorable *filler*))"
         "  (loop for bound = 1.0d0 then (* bound 4)"
         "        while (<= bound (/ most-positive-long-float 4))"

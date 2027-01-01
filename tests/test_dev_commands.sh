@@ -716,6 +716,8 @@ check "and that form runs"                      '^42$'             "$(block chai
 # thread through MP:*THREAD-DEATH-HOOKS*, and a new REPL thread has taken
 # its place by then -- with DEBUG attached too, where the debugger must not
 # be what the editor hears of instead.
+# The heap is filled with big strings: what is left when one no longer fits
+# has to hold the new thread and its message.
 
 cat > "$TMPD/repl-death.lisp" <<'EOF'
 (require "dev-commands")
@@ -743,7 +745,7 @@ cat > "$TMPD/repl-death.lisp" <<'EOF'
 (defun eat (option)
   (cmd "attach" (format nil "REPL-ATTACH EDITOR~a" option))
   (let ((before ext.dev::*repl-thread*))
-    (cmd "eat" "REPL-EVAL (loop (push (make-string 10000) cl-user::*keep*))")
+    (cmd "eat" "REPL-EVAL (loop (push (make-string 60000) cl-user::*keep*))")
     (show (format nil "died~a" option) 1)
     (format t "<<OLD-ALIVE~a=~a NEW=~a NEW-ALIVE=~a>>~%" option
             (mp:thread-alive-p before)

@@ -1436,7 +1436,7 @@ static CL_Obj bi_jit_dump_bytes(CL_Obj *args, int n)
         result = CL_NIL;
         CL_GC_PROTECT(result);
         for (i = native_len; i > 0; i--) {
-            result = cl_cons(CL_MAKE_FIXNUM((int32_t)native_code[i - 1]),
+            result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)native_code[i - 1]),
                              result);
         }
         CL_GC_UNPROTECT(1);
@@ -1459,7 +1459,7 @@ static CL_Obj bi_jit_invoke_count(CL_Obj *args, int n)
     /* Bumped each time OP_CALL takes the native dispatch path.  Stays
      * at 0 on host (no JIT compiled in), so tests written for Amiga
      * verification gate themselves with this counter. */
-    return CL_MAKE_FIXNUM((int32_t)cl_jit_invoke_count_get());
+    return CL_MAKE_FIXNUM((CL_Fix)cl_jit_invoke_count_get());
 }
 
 /* (%CALL-GEN) -- the current call generation (cl_call_gen, mem.h): the
@@ -1593,7 +1593,7 @@ static CL_Obj bi_jit_hot_threshold(CL_Obj *args, int n)
 static CL_Obj bi_jit_hot_compile_count(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)cl_jit_hot_compile_count());
+    return CL_MAKE_FIXNUM((CL_Fix)cl_jit_hot_compile_count());
 }
 
 /* (%JIT-NATIVE-BYTES) — bytes of native code the JIT has installed since
@@ -1602,7 +1602,7 @@ static CL_Obj bi_jit_hot_compile_count(CL_Obj *args, int n)
 static CL_Obj bi_jit_native_bytes(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)cl_jit_native_bytes());
+    return CL_MAKE_FIXNUM((CL_Fix)cl_jit_native_bytes());
 }
 
 /* (%JIT-ACTIVE-P) — T when the m68k JIT is compiled in and enabled (so new

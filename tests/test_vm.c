@@ -7201,7 +7201,7 @@ TEST(eval_get_internal_real_time_never_wraps)
         "       (deadline (+ before 5000)))"
         "  (amilisp::%internal-time-bias (+ 4000 (amilisp::%internal-time-bias 0)))"
         "  (let ((after (get-internal-real-time)))"
-        "    (list (typep before 'fixnum) (typep after 'fixnum)"
+        "    (list (typep before '(signed-byte 31)) (typep after '(signed-byte 31))"
         "          (> after before)"
         "          (<= 4000 (- after before) 64000)"
         "          (<= -60000 (- deadline after) 1000))))"),
@@ -12124,16 +12124,16 @@ TEST(eval_file_position_bignum)
 {
     /* ST7: positions past CL_FIXNUM_MAX (~1GB) were truncated by the fixnum
      * tag shift.  Seek past that in a (sparse) temp file and read the
-     * position back — must round-trip as a bignum. */
+     * position back — must round-trip (as a bignum in the 32-bit layout). */
     ASSERT_STR_EQ(eval_print(
         "(with-open-file (s \"t7c-pos.tmp\" :direction :output"
         "                   :if-exists :supersede)"
         "  (let ((big (+ 1073741823 6)))"
         "    (file-position s big)"
         "    (prog1 (list (= (file-position s) big)"
-        "                 (typep (file-position s) 'bignum))"
+        "                 (typep (file-position s) '(signed-byte 31)))"
         "      (close s)"
-        "      (delete-file \"t7c-pos.tmp\"))))"), "(T T)");
+        "      (delete-file \"t7c-pos.tmp\"))))"), "(T NIL)");
 }
 
 /* --- tier-4 batch 7b: hashtable hash/equality contract (AH5) --- */

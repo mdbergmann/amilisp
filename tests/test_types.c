@@ -71,14 +71,14 @@ TEST(fixnum_max)
 {
     CL_Obj obj = CL_MAKE_FIXNUM(CL_FIXNUM_MAX);
     ASSERT(CL_FIXNUM_P(obj));
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(obj), CL_FIXNUM_MAX);
+    ASSERT(CL_FIXNUM_VAL(obj) == CL_FIXNUM_MAX);
 }
 
 TEST(fixnum_min)
 {
     CL_Obj obj = CL_MAKE_FIXNUM(CL_FIXNUM_MIN);
     ASSERT(CL_FIXNUM_P(obj));
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(obj), CL_FIXNUM_MIN);
+    ASSERT(CL_FIXNUM_VAL(obj) == CL_FIXNUM_MIN);
 }
 
 /* --- Character tests --- */

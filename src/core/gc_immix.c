@@ -77,7 +77,7 @@
 
 /* ---- State (declared in gc_backend.h where the inlines need it) ------ */
 
-uint32_t gc_hdr_xor = 0;            /* mark sense: 0 or CL_HDR_MARK_BIT */
+CL_HdrWord gc_hdr_xor = 0;            /* mark sense: 0 or CL_HDR_MARK_BIT */
 uint8_t *im_line_map = NULL;        /* one byte per line */
 uint8_t  im_epoch = 1;              /* current epoch, 1..255 */
 uint32_t im_marked_bytes = 0;       /* live bytes found by the last trace */
@@ -177,7 +177,7 @@ static void im_finalize_dead(void)
             continue;
         }
         gc_finalize_dead(ptr);
-        CL_HDR(ptr) = (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | CL_HDR_SIZE(ptr);
+        CL_HDR(ptr) = CL_MAKE_DEAD_HDR(CL_HDR_SIZE(ptr));
     }
     im_fin_count = kept;
 }
@@ -312,7 +312,7 @@ static uint32_t im_block_covering(uint32_t x, uint32_t *end)
  * claim formatted it, in which collection epoch, and what header the
  * claim found at its start (the object a stale reference still names). */
 #define IM_DBG_CLAIMS 64
-static struct { uint32_t start, end, old_hdr, gc; } im_dbg_claims[IM_DBG_CLAIMS];
+static struct { uint32_t start, end, gc; CL_HdrWord old_hdr; } im_dbg_claims[IM_DBG_CLAIMS];
 static uint32_t im_dbg_nclaims = 0;
 
 static void im_dbg_note_claim(uint32_t start, uint32_t end)
@@ -353,7 +353,7 @@ void im_debug_badmark(uint32_t off)
                     (unsigned long)im_dbg_claims[i].start,
                     (unsigned long)im_dbg_claims[i].end,
                     (unsigned long)im_dbg_claims[i].old_hdr,
-                    (unsigned)((im_dbg_claims[i].old_hdr >> CL_HDR_TYPE_SHIFT) & 0xFF),
+                    (unsigned)CL_HDR_WORD_TYPE(im_dbg_claims[i].old_hdr),
                     (unsigned long)(im_dbg_claims[i].old_hdr & CL_HDR_SIZE_MASK));
     }
 }
@@ -418,8 +418,7 @@ static uint32_t im_claim(uint32_t l, uint32_t n)
          * so its header is the only thing to rewrite. */
         b = im_block_covering(start - 1, &b_end);
         if (b_end > start)
-            CL_HDR(cl_heap.arena + b) =
-                (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | (start - b);
+            CL_HDR(cl_heap.arena + b) = CL_MAKE_DEAD_HDR(start - b);
     }
 
 #if defined(DEBUG_GC) || defined(DEBUG_GC_STRESS)
@@ -495,7 +494,7 @@ static void *im_refill(CL_Thread *t, uint32_t *sizep, int multi)
         } else {
             gcb_format_dead(start + size, rem);
         }
-        CL_HDR(cl_heap.arena + start) = (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | size;
+        CL_HDR(cl_heap.arena + start) = CL_MAKE_DEAD_HDR(size);
         cl_heap.total_consed += size;
         return cl_heap.arena + start;
     }
@@ -779,7 +778,7 @@ static void im_from_dense(void)
     for (off = cl_heap.free_list; off; ) {
         CL_FreeBlock *fb = (CL_FreeBlock *)(cl_heap.arena + off);
         uint32_t next = fb->next_offset;
-        CL_HDR(fb) = (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | (CL_HDR(fb) & CL_HDR_SIZE_MASK);
+        CL_HDR(fb) = CL_MAKE_DEAD_HDR(CL_HDR_SIZE(fb));
         off = next;
     }
     cl_heap.free_list = 0;

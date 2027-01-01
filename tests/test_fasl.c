@@ -13,6 +13,7 @@
 #include "core/repl.h"
 #include "core/fasl.h"
 #include "core/float.h"
+#include "core/bignum.h"
 #include "core/opcodes.h"
 #include "core/thread.h"
 #include "platform/platform.h"
@@ -464,7 +465,7 @@ TEST(serialize_fixnum_max)
     cl_fasl_serialize_obj(&w, CL_MAKE_FIXNUM(CL_FIXNUM_MAX));
 
     cl_fasl_reader_init(&r, buf, w.pos);
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(cl_fasl_deserialize_obj(&r)), CL_FIXNUM_MAX);
+    ASSERT(CL_FIXNUM_VAL(cl_fasl_deserialize_obj(&r)) == CL_FIXNUM_MAX);
 }
 
 TEST(serialize_fixnum_min)
@@ -477,7 +478,7 @@ TEST(serialize_fixnum_min)
     cl_fasl_serialize_obj(&w, CL_MAKE_FIXNUM(CL_FIXNUM_MIN));
 
     cl_fasl_reader_init(&r, buf, w.pos);
-    ASSERT_EQ_INT(CL_FIXNUM_VAL(cl_fasl_deserialize_obj(&r)), CL_FIXNUM_MIN);
+    ASSERT(CL_FIXNUM_VAL(cl_fasl_deserialize_obj(&r)) == CL_FIXNUM_MIN);
 }
 
 TEST(serialize_character)
@@ -1145,10 +1146,12 @@ TEST(serialize_bignum)
     CL_Obj bn, result;
     CL_Bignum *b;
 
-    bn = cl_make_bignum(2, 0);
+    bn = cl_make_bignum(5, 0);
     b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
     b->limbs[0] = 0x1234;
     b->limbs[1] = 0x5678;
+    b->limbs[2] = b->limbs[3] = 0;
+    b->limbs[4] = 0x9ABC;
 
     cl_fasl_writer_init(&w, buf, sizeof(buf));
     cl_fasl_serialize_obj(&w, bn);
@@ -1157,10 +1160,48 @@ TEST(serialize_bignum)
     result = cl_fasl_deserialize_obj(&r);
     ASSERT(CL_BIGNUM_P(result));
     b = (CL_Bignum *)CL_OBJ_TO_PTR(result);
-    ASSERT_EQ_INT(b->length, 2);
+    ASSERT_EQ_INT(b->length, 5);
     ASSERT_EQ_INT(b->sign, 0);
     ASSERT(b->limbs[0] == 0x1234);
     ASSERT(b->limbs[1] == 0x5678);
+    ASSERT(b->limbs[4] == 0x9ABC);
+}
+
+/* One wire format for both object layouts (specs/obj64.md): an integer of
+ * 31 bits is FASL_TAG_FIXNUM + the tagged 32-bit word, a wider one
+ * FASL_TAG_BIGNUM + sign + length + limbs, whichever of the two object
+ * types it has in memory. */
+TEST(integer_wire_format_is_layout_independent)
+{
+    static const struct { const char *expr; uint8_t n; uint8_t bytes[16]; } c[] = {
+        { "1073741823",  5, { FASL_TAG_FIXNUM, 0x7F, 0xFF, 0xFF, 0xFF } },
+        { "-1073741824", 5, { FASL_TAG_FIXNUM, 0x80, 0x00, 0x00, 0x01 } },
+        { "-1",          5, { FASL_TAG_FIXNUM, 0xFF, 0xFF, 0xFF, 0xFF } },
+        { "1073741824", 10, { FASL_TAG_BIGNUM, 0, 0,0,0,2, 0x00,0x00, 0x40,0x00 } },
+        { "-1073741825",10, { FASL_TAG_BIGNUM, 1, 0,0,0,2, 0x00,0x01, 0x40,0x00 } },
+        { "4294967296", 12, { FASL_TAG_BIGNUM, 0, 0,0,0,3, 0,0, 0,0, 0,1 } },
+        { "-4611686018427387904",
+                        14, { FASL_TAG_BIGNUM, 1, 0,0,0,4, 0,0, 0,0, 0,0, 0x40,0 } },
+        { "4611686018427387904",
+                        14, { FASL_TAG_BIGNUM, 0, 0,0,0,4, 0,0, 0,0, 0,0, 0x40,0 } },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        uint8_t buf[64];
+        CL_FaslWriter w;
+        CL_FaslReader r;
+        CL_Obj v = cl_eval_string(c[i].expr), back;
+        CL_GC_PROTECT(v);
+        cl_fasl_writer_init(&w, buf, sizeof(buf));
+        cl_fasl_serialize_obj(&w, v);
+        ASSERT_EQ_INT((int)w.pos, c[i].n);
+        ASSERT(memcmp(buf, c[i].bytes, c[i].n) == 0);
+        cl_fasl_reader_init(&r, buf, w.pos);
+        back = cl_fasl_deserialize_obj(&r);
+        ASSERT(CL_FIXNUM_P(back) == CL_FIXNUM_P(v));
+        ASSERT(cl_arith_compare(v, back) == 0);
+        CL_GC_UNPROTECT(1);
+    }
 }
 
 TEST(serialize_bignum_negative)
@@ -1171,9 +1212,11 @@ TEST(serialize_bignum_negative)
     CL_Obj bn, result;
     CL_Bignum *b;
 
-    bn = cl_make_bignum(1, 1);
+    bn = cl_make_bignum(5, 1);
     b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
+    memset(b->limbs, 0, 5 * sizeof(uint16_t));
     b->limbs[0] = 42;
+    b->limbs[4] = 7;
 
     cl_fasl_writer_init(&w, buf, sizeof(buf));
     cl_fasl_serialize_obj(&w, bn);
@@ -2993,6 +3036,7 @@ int main(void)
     RUN(serialize_ratio);
     RUN(serialize_bignum);
     RUN(serialize_bignum_negative);
+    RUN(integer_wire_format_is_layout_independent);
     RUN(serialize_vector);
     RUN(serialize_md_array_preserves_rank);
     RUN(serialize_vector_empty);

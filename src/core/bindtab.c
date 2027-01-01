@@ -491,12 +491,12 @@ static void encode_value(BtBuild *b, BtRec *r, CL_Obj value, const uint8_t *name
         return;
     }
     if (CL_FIXNUM_P(value)) {
-        int32_t v = CL_FIXNUM_VAL(value);
-        uint32_t m;
+        CL_Fix v = CL_FIXNUM_VAL(value);
+        CL_UFix m;
         neg = v < 0;
-        m = neg ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
-        for (i = 0; i < 4; i++) {
-            uint8_t byte = (uint8_t)(m >> (8 * (3 - i)));
+        m = neg ? (CL_UFix)(-v) : (CL_UFix)v;
+        for (i = 0; i < sizeof(m); i++) {
+            uint8_t byte = (uint8_t)(m >> (8 * (sizeof(m) - 1 - i)));
             if (nbytes == 0 && byte == 0) continue;
             mag[nbytes++] = byte;
         }
@@ -1397,7 +1397,7 @@ static CL_Obj bi_shed_binding_tables(CL_Obj *args, int nargs)
         bytes = cl_bindtab_shed(coerce_package(args[0], "%SHED-BINDING-TABLES"));
     else
         (void)cl_bindtab_shed_all(&bytes);
-    return CL_MAKE_FIXNUM((int32_t)bytes);
+    return CL_MAKE_FIXNUM((CL_Fix)bytes);
 }
 
 /* (amilisp::%binding-table-info package)
@@ -1436,9 +1436,9 @@ static CL_Obj bi_binding_table_info(CL_Obj *args, int nargs)
     plist = cl_cons(keyword("SHED"), plist);
     plist = cl_cons(version, plist); plist = cl_cons(keyword("VERSION"), plist);
     plist = cl_cons(base, plist);    plist = cl_cons(keyword("BASE"), plist);
-    plist = cl_cons(CL_MAKE_FIXNUM((int32_t)syms), plist);  plist = cl_cons(keyword("SYMBOLS"), plist);
-    plist = cl_cons(CL_MAKE_FIXNUM((int32_t)bytes), plist); plist = cl_cons(keyword("BYTES"), plist);
-    plist = cl_cons(CL_MAKE_FIXNUM((int32_t)n), plist);     plist = cl_cons(keyword("ENTRIES"), plist);
+    plist = cl_cons(CL_MAKE_FIXNUM((CL_Fix)syms), plist);  plist = cl_cons(keyword("SYMBOLS"), plist);
+    plist = cl_cons(CL_MAKE_FIXNUM((CL_Fix)bytes), plist); plist = cl_cons(keyword("BYTES"), plist);
+    plist = cl_cons(CL_MAKE_FIXNUM((CL_Fix)n), plist);     plist = cl_cons(keyword("ENTRIES"), plist);
     CL_GC_UNPROTECT(3);
     return plist;
 }
@@ -1469,14 +1469,14 @@ static CL_Obj entry_row(const BtEntry *e, const uint8_t *name, const BtValue *va
         CL_Obj regs = CL_NIL;
         CL_GC_PROTECT(regs);
         row = CL_NIL;
-        if (e->d) row = cl_cons(CL_MAKE_FIXNUM((int32_t)e->d), row);
+        if (e->d) row = cl_cons(CL_MAKE_FIXNUM((CL_Fix)e->d), row);
         if (e->flags & CL_BT_F_MORPHOS) row = cl_cons(keyword("MORPHOS"), row);
         if (e->flags & CL_BT_F_NOT_MORPHOS) row = cl_cons(keyword("NOT-MORPHOS"), row);
         row = cl_cons(keyword(cl_ffi_res_kind_name(CL_AMIGA_RES_KIND(e->a))), row);
         for (i = (int)e->c - 1; i >= 0; i--)
             regs = cl_cons(keyword(reg_names[(e->a >> (4 * i)) & 0xF]), regs);
         row = cl_cons(regs, row);
-        row = cl_cons(CL_MAKE_FIXNUM((int32_t)e->b), row);
+        row = cl_cons(CL_MAKE_FIXNUM((CL_Fix)e->b), row);
         row = cl_cons(name_str, row);
         row = cl_cons(keyword("FN"), row);
         CL_GC_UNPROTECT(1);
@@ -1485,11 +1485,11 @@ static CL_Obj entry_row(const BtEntry *e, const uint8_t *name, const BtValue *va
     case CL_BT_FIELD: {
         CL_Obj type;
         uint32_t offset = (e->d == CL_STUB_PEEK_IDX) ? (e->a & 0xFFFFu) : e->a;
-        row = cl_cons(CL_MAKE_FIXNUM((int32_t)offset), CL_NIL);
+        row = cl_cons(CL_MAKE_FIXNUM((CL_Fix)offset), CL_NIL);
         if (e->d == CL_STUB_FIELD_PTR) {
             type = keyword("STRUCT");
         } else if (e->d == CL_STUB_PEEK_IDX) {
-            type = cl_cons(CL_MAKE_FIXNUM((int32_t)(e->a >> 16)), CL_NIL);
+            type = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(e->a >> 16)), CL_NIL);
             CL_GC_PROTECT(type);
             type = cl_cons(keyword(cl_ffi_ctype_name(e->c)), type);
             type = cl_cons(keyword("ARRAY"), type);

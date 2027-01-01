@@ -290,13 +290,13 @@ CL_ALWAYS_INLINE void gc_mark_visit(GcMarkCtx *c, CL_Obj obj, int validate)
     if (!GC_TYPE_HAS_CHILDREN(CL_HDR_TYPE(ptr)))
         return;
     if (c->top < c->cap) {
-        c->stack[c->top++] = obj;
+        c->stack[c->top++] = (uint32_t)obj;
     } else {
         gc_mark_top = c->top;
         if (gc_mark_grow_or_drop()) {
             c->stack = gc_mark_stack;
             c->cap   = gc_mark_stack_cap;
-            c->stack[c->top++] = obj;
+            c->stack[c->top++] = (uint32_t)obj;
         }
     }
 }

@@ -185,11 +185,11 @@ static void describe_nil(CL_Obj stream)
 static void describe_fixnum(CL_Obj obj, CL_Obj stream)
 {
     char buf[64];
-    int32_t val = CL_FIXNUM_VAL(obj);
+    CL_Fix val = CL_FIXNUM_VAL(obj);
     CL_GC_PROTECT(stream);
     write_obj(stream, obj);
     write_line(stream, " is a FIXNUM");
-    snprintf(buf, sizeof(buf), "  Value: %d", (int)val);
+    snprintf(buf, sizeof(buf), "  Value: %" CL_PRI_FIX, CL_FIX_ARG(val));
     write_line(stream, buf);
     CL_GC_UNPROTECT(1);
 }

@@ -463,7 +463,7 @@ void gc_scan_jit_native_stack(CL_Thread *t)
     scan_hi = (char *)t->jit_stack_top;
     if (scan_hi <= scan_lo) return;
 
-    /* Round up to 4-byte alignment (CL_Obj is 32 bits). */
+    /* Round up to 4-byte alignment (an offset is 32 bits). */
     addr = (uintptr_t)scan_lo;
     addr = (addr + 3u) & ~(uintptr_t)3u;
     if (addr + 4 > (uintptr_t)scan_hi) return;
@@ -498,10 +498,12 @@ void gc_scan_jit_native_stack(CL_Thread *t)
         /* Phase 1: collect candidate offsets. */
         n_cand = 0;
         for (; addr + 4 <= (uintptr_t)scan_hi && n_cand < cand_cap; addr += 4) {
-            CL_Obj w = *(const CL_Obj *)(uintptr_t)addr;
+            /* 32 bits in both layouts: a 64-bit object word holds the same
+             * offset in its low half. */
+            uint32_t w = *(const uint32_t *)(uintptr_t)addr;
             if (CL_NULL_P(w) || CL_FIXNUM_P(w) || CL_CHAR_P(w)) continue;
             if (w >= cl_heap.arena_size) continue;
-            candidates[n_cand++] = (uint32_t)w;
+            candidates[n_cand++] = w;
         }
 
         if (n_cand == 0) break;   /* window exhausted with no candidates */

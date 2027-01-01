@@ -177,7 +177,7 @@ static void crash_dump(int sig, void *fault_addr)
             } else {
                 len = snprintf(buf, sizeof(buf),
                     "[BT] frame[%d] ip=%u bytecode=0x%08x\n",
-                    fi, ff->ip, ff->bytecode);
+                    fi, ff->ip, (unsigned)ff->bytecode);
             }
             (void)write(2, buf, len);
         }
@@ -964,7 +964,7 @@ static int amilisp_main(int argc, char *argv[])
                     print_usage();
                     early_exit(1);
                 }
-                stack_entries = stack_bytes / 4; /* each entry is uint32_t */
+                stack_entries = stack_bytes / (uint32_t)sizeof(CL_Obj);
             }
         } else if (strcmp(argv[i], "--frames") == 0) {
             if (i + 1 >= argc) {

@@ -323,8 +323,9 @@ void cl_vm_push(CL_Obj val)
     /* Detect push of a freed (poison-filled) heap object */
     if (CL_HEAP_P(val) && val < cl_heap.arena_size) {
         uint8_t *p = (uint8_t *)CL_OBJ_TO_PTR(val);
-        /* Check if bytes 8-11 (after CL_FreeBlock header) are poison 0xDE */
-        if (p[8] == 0xDE && p[9] == 0xDE && p[10] == 0xDE && p[11] == 0xDE) {
+        /* Check if the four bytes after the CL_FreeBlock are poison 0xDE */
+        const uint8_t *q = p + sizeof(CL_FreeBlock);
+        if (q[0] == 0xDE && q[1] == 0xDE && q[2] == 0xDE && q[3] == 0xDE) {
             char buf[256];
             CL_Obj cur_bc = (cl_vm.fp > 0) ? cl_vm.frames[cl_vm.fp - 1].bytecode : CL_NIL;
             snprintf(buf, sizeof(buf),
@@ -361,7 +362,7 @@ int cl_vm_compare_kind(CL_Obj a, CL_Obj b, int cmp)
     {
         int c;
         if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-            int32_t av = CL_FIXNUM_VAL(a), bv = CL_FIXNUM_VAL(b);
+            CL_Fix av = CL_FIXNUM_VAL(a), bv = CL_FIXNUM_VAL(b);
             c = av < bv ? -1 : av > bv ? 1 : 0;
         } else {
             if (!CL_REALP(a)) cl_signal_type_error(a, "REAL", opname);
@@ -1972,6 +1973,12 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
      * and cl_arith_compare.  OP is used identically in both paths so codegen is
      * byte-identical to the four hand-written cases.  Inline macro (not a
      * helper call) — these are hot. */
+#ifdef CL_OBJ64
+#define VM_MUL_FAST_LIMIT ((CL_Fix)1 << 31)
+#else
+#define VM_MUL_FAST_LIMIT 0x8000
+#endif
+
 #define VM_ORDER_CMP(OP, opname) do {                                        \
         CL_Obj b = cl_vm_pop(), a = cl_vm_pop();                             \
         if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {                              \
@@ -2604,7 +2611,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             int holds;
             cl_mv_count = 1;              /* the comparison's write */
             if (cmp < CL_CMP_BR_CHAREQ && CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-                int32_t av = CL_FIXNUM_VAL(a), bv = CL_FIXNUM_VAL(b);
+                CL_Fix av = CL_FIXNUM_VAL(a), bv = CL_FIXNUM_VAL(b);
                 switch (cmp) {
                 case CL_CMP_BR_LT: holds = av <  bv; break;
                 case CL_CMP_BR_GT: holds = av >  bv; break;
@@ -2962,7 +2969,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
         VM_CASE(OP_ADD): {
             CL_Obj b = cl_vm_pop(), a = cl_vm_pop();
             if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-                int32_t sum = CL_FIXNUM_VAL(a) + CL_FIXNUM_VAL(b);
+                CL_Fix sum = CL_FIXNUM_VAL(a) + CL_FIXNUM_VAL(b);
                 if (sum >= CL_FIXNUM_MIN && sum <= CL_FIXNUM_MAX) {
                     cl_vm_push(CL_MAKE_FIXNUM(sum));
                     cl_mv_count = 1;
@@ -2979,7 +2986,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
         VM_CASE(OP_SUB): {
             CL_Obj b = cl_vm_pop(), a = cl_vm_pop();
             if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-                int32_t diff = CL_FIXNUM_VAL(a) - CL_FIXNUM_VAL(b);
+                CL_Fix diff = CL_FIXNUM_VAL(a) - CL_FIXNUM_VAL(b);
                 if (diff >= CL_FIXNUM_MIN && diff <= CL_FIXNUM_MAX) {
                     cl_vm_push(CL_MAKE_FIXNUM(diff));
                     cl_mv_count = 1;
@@ -2993,18 +3000,18 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             VM_BREAK;
         }
 
-        /* MUL fast path: only when both magnitudes fit in 15 bits, so
-         * the 32-bit product is guaranteed to fit in a 31-bit fixnum
-         * with no overflow check. Wider operands fall through to
+        /* MUL fast path: only when both magnitudes fit in 15 bits (31 under
+         * CL_OBJ64), so the one-word product is guaranteed to fit in a
+         * fixnum with no overflow check. Wider operands fall through to
          * cl_arith_mul, which has its own thorough overflow handling. */
         VM_CASE(OP_MUL): {
             CL_Obj b = cl_vm_pop(), a = cl_vm_pop();
             if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-                int32_t va = CL_FIXNUM_VAL(a);
-                int32_t vb = CL_FIXNUM_VAL(b);
-                int32_t aa = va < 0 ? -va : va;
-                int32_t ab = vb < 0 ? -vb : vb;
-                if ((aa | ab) < 0x8000) {
+                CL_Fix va = CL_FIXNUM_VAL(a);
+                CL_Fix vb = CL_FIXNUM_VAL(b);
+                CL_Fix aa = va < 0 ? -va : va;
+                CL_Fix ab = vb < 0 ? -vb : vb;
+                if ((aa | ab) < VM_MUL_FAST_LIMIT) {
                     cl_vm_push(CL_MAKE_FIXNUM(va * vb));
                     cl_mv_count = 1;
                     VM_BREAK;
@@ -3024,8 +3031,8 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
         VM_CASE(OP_DIV): {
             CL_Obj b = cl_vm_pop(), a = cl_vm_pop();
             if (CL_FIXNUM_P(a) && CL_FIXNUM_P(b)) {
-                int32_t va = CL_FIXNUM_VAL(a);
-                int32_t vb = CL_FIXNUM_VAL(b);
+                CL_Fix va = CL_FIXNUM_VAL(a);
+                CL_Fix vb = CL_FIXNUM_VAL(b);
                 if (vb != 0 && (va % vb) == 0 &&
                     !(va == CL_FIXNUM_MIN && vb == -1)) {
                     cl_vm_push(CL_MAKE_FIXNUM(va / vb));

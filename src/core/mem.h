@@ -91,15 +91,16 @@
 
 /* Free block header (overlays CL_Header in freed objects).
  * Uses arena-relative offsets (not native pointers) for the free-list
- * link so that sizeof(CL_FreeBlock) == 8 on every platform.  This is
+ * link so that sizeof(CL_FreeBlock) == 8 with 32-bit headers.  This is
  * critical on 64-bit hosts: a native pointer would be 8 bytes and
  * expand the struct to 16 bytes via alignment padding, consuming the
  * entire CL_MIN_ALLOC_SIZE block and making poison-fill ineffective
  * for detecting use-after-free on small objects (e.g. cons cells). */
 typedef struct CL_FreeBlock {
-    uint32_t size;              /* Total size including this header */
+    CL_HdrWord size;            /* Total size including this header; read as
+                                 * an object header by the arena walk */
     uint32_t next_offset;       /* Arena offset of next free block (0 = end) */
-} CL_FreeBlock;
+} CL_FreeBlock;                 /* CL_OBJ64: 16 bytes, CL_MIN_ALLOC_SIZE */
 
 /* Heap state */
 typedef struct {
@@ -151,7 +152,7 @@ typedef struct {
 } GcWalk;
 
 #if defined(DEBUG_GC) || defined(DEBUG_GC_STRESS)
-void gc_walk_broken(uint32_t off, uint32_t hdr, uint32_t end);   /* mem.c */
+void gc_walk_broken(uint32_t off, CL_HdrWord hdr, uint32_t end);   /* mem.c */
 #else
 #define gc_walk_broken(off, hdr, end) ((void)0)
 #endif
@@ -178,15 +179,16 @@ static inline int gc_walk_complete(const GcWalk *w)
 static inline int gc_walk_next(GcWalk *w, uint32_t *off, uint32_t *size,
                                uint8_t *type)
 {
-    uint32_t hdr, s;
+    CL_HdrWord hdr;
+    uint32_t s;
     if (w->off >= w->end)
         return 0;
     hdr = CL_HDR(cl_heap.arena + w->off);
-    s = hdr & CL_HDR_SIZE_MASK;
+    s = (uint32_t)hdr & CL_HDR_SIZE_MASK;
 #if defined(DEBUG_GC) || defined(DEBUG_GC_STRESS)
     if (s == 0 || (s & (CL_ALIGN - 1)) != 0 || w->off + s > w->end ||
-        (((hdr >> CL_HDR_TYPE_SHIFT) & 0xFF) > CL_TYPE_MAX &&
-         ((hdr >> CL_HDR_TYPE_SHIFT) & 0xFF) != CL_TYPE_DEAD)) {
+        (CL_HDR_WORD_TYPE(hdr) > CL_TYPE_MAX &&
+         CL_HDR_WORD_TYPE(hdr) != CL_TYPE_DEAD)) {
 #else
     if (s == 0) {
 #endif
@@ -195,7 +197,7 @@ static inline int gc_walk_next(GcWalk *w, uint32_t *off, uint32_t *size,
     }
     *off = w->off;
     *size = s;
-    *type = (uint8_t)((hdr >> CL_HDR_TYPE_SHIFT) & 0xFF);
+    *type = (uint8_t)CL_HDR_WORD_TYPE(hdr);
     w->off += s;
     return 1;
 }
@@ -253,7 +255,7 @@ int cl_heap_wedge_snapshot(char *buf, int size);
 void *cl_alloc(uint8_t type, uint32_t size);
 
 /* --- Per-type element-count caps ---
- * The 23-bit header size field caps any single allocation at
+ * The header's size field (23 bits, 31 under CL_OBJ64) caps any single allocation at
  * CL_HDR_SIZE_MASK bytes; cl_alloc guards the BYTE size at entry.  But
  * the convenience allocators compute alloc_size = header + count*elt in
  * uint32 arithmetic, which WRAPS for counts >= 2^30 (CL_Obj elements)

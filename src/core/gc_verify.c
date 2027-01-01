@@ -5,6 +5,14 @@
  */
 #include "gc_internal.h"
 
+/* No live object is smaller: a cons, or the allocation minimum where a cons
+ * is larger than that (CL_OBJ64, whose single-floats are 16 bytes). */
+#ifdef CL_OBJ64
+#define GC_MIN_LIVE_SIZE CL_MIN_ALLOC_SIZE
+#else
+#define GC_MIN_LIVE_SIZE sizeof(CL_Cons)
+#endif
+
 #ifdef DEBUG_GC
 int gc_verify_errors;  /* defined/reset inside gc_verify_marked */
 #endif
@@ -361,25 +369,24 @@ void gc_verify_marked(void)
     }
 }
 
-/* Check if an arena offset points to a freed block by testing for poison
- * fill at offset 8 (sizeof(CL_FreeBlock) = 8).  All freed blocks >= 16
- * bytes (CL_MIN_ALLOC_SIZE) have bytes 8-11 poisoned with 0xDE. */
+/* Check if an arena offset points to a freed block by testing for the
+ * poison fill (0xDE) in the word after the CL_FreeBlock. */
 static int gc_is_freed(uint32_t offset)
 {
     uint8_t *p = cl_heap.arena + offset;
-    /* The poison word lives at bytes 8..11 — it must stay inside the
-     * walked arena (callers pass arbitrary CL_Obj values here). */
-    if (offset + 12 > cl_heap.bump)
+    /* The poison word must stay inside the walked arena (callers pass
+     * arbitrary CL_Obj values here). */
+    if (offset + sizeof(CL_FreeBlock) + 4 > cl_heap.bump)
         return 0;
-    /* Blocks of exactly sizeof(CL_FreeBlock) — the 8-byte pin-gap chunks
-     * gc_make_free_gap can emit — have no room for poison: their bytes
-     * 8..11 belong to the NEXT block, so testing them would misreport
+    /* Blocks of exactly sizeof(CL_FreeBlock) — the small pin-gap chunks
+     * gc_make_free_gap can emit — have no room for poison: the bytes
+     * after them belong to the NEXT block, so testing them would misreport
      * based on a neighbor's data.  Treat as not-freed (a false negative
      * only; this is a DEBUG_GC diagnostic helper). */
     if (CL_HDR_SIZE(p) <= sizeof(CL_FreeBlock))
         return 0;
-    /* Freed blocks have poison at offset 8 (after the 8-byte CL_FreeBlock header) */
-    return (p[8] == 0xDE && p[9] == 0xDE && p[10] == 0xDE && p[11] == 0xDE);
+    p += sizeof(CL_FreeBlock);
+    return (p[0] == 0xDE && p[1] == 0xDE && p[2] == 0xDE && p[3] == 0xDE);
 }
 
 /* Post-sweep verification: check that no live object contains a reference
@@ -398,14 +405,14 @@ void gc_verify_after_sweep(void)
         CL_Obj parent_off = (CL_Obj)off;
 
         /* Skip free blocks */
-        if (gc_is_freed(parent_off))
+        if (gc_is_freed(off))
             continue;
 
         /* Live object — check CL_Obj fields for poison or dead refs */
         {
             #define CHECK_FIELD(val, fname) do { \
                 CL_Obj _v = (val); \
-                if (_v == 0xDEDEDEDEu) { \
+                if ((uint32_t)_v == 0xDEDEDEDEu) { \
                     char buf[256]; \
                     snprintf(buf, sizeof(buf), \
                              "POST-SWEEP: @0x%08x.%s = POISON 0xDEDEDEDE (type %u)\n", \
@@ -413,7 +420,7 @@ void gc_verify_after_sweep(void)
                     platform_write_string(buf); \
                     errors++; \
                 } else if (!CL_NULL_P(_v) && !CL_FIXNUM_P(_v) && !CL_CHAR_P(_v) \
-                           && _v < cl_heap.arena_size && gc_is_freed(_v)) { \
+                           && _v < cl_heap.arena_size && gc_is_freed((uint32_t)_v)) { \
                     char buf[256]; \
                     snprintf(buf, sizeof(buf), \
                              "POST-SWEEP: @0x%08x.%s -> freed @0x%08x (type %u)\n", \
@@ -697,12 +704,12 @@ int cl_gc_verify_heap(void)
         }
     }
     /* A bare size-only header (too small for a free-list link) holds no
-     * object either: nothing live is smaller than a cons. */
+     * object either: nothing live is smaller than GC_MIN_LIVE_SIZE. */
     for (off = CL_ALIGN; off < walk_end; ) {
         uint8_t *hp = cl_heap.arena + off;
         uint32_t size = CL_HDR_SIZE(hp);
         if (size == 0 || off + size > walk_end) break;
-        if (size < sizeof(CL_Cons) && !HV_BIT_GET(hv_free, off)) {
+        if (size < GC_MIN_LIVE_SIZE && !HV_BIT_GET(hv_free, off)) {
             HV_BIT_SET(hv_free, off);
             n_free++;
         }
@@ -992,7 +999,7 @@ char *cl_gc_heap_census(int top_n)
                    "census stopped there\n", (unsigned long)off, (unsigned long)size);
             break;
         }
-        if (type > CL_TYPE_MAX || size < sizeof(CL_Cons)) {
+        if (type > CL_TYPE_MAX || size < GC_MIN_LIVE_SIZE) {
             n_dead++;
             dead_bytes += size;
             off += size;

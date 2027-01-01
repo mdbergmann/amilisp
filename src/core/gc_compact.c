@@ -296,18 +296,18 @@ CL_Obj gc_forward(CL_Obj obj)
         return obj;
     }
 #endif
-    g = obj >> GC_FWD_ALIGN_SHIFT;
+    g = (uint32_t)(obj >> GC_FWD_ALIGN_SHIFT);
     if (!((gc_fwd_bits[g >> 5] >> (g & 31)) & 1u))
         return obj;      /* dead object or free space: left as it is */
     /* Live granules from the page start up to (not including) obj. */
-    w = (obj >> GC_FWD_PAGE_SHIFT) * GC_FWD_WORDS_PER_PAGE;
+    w = (uint32_t)(obj >> GC_FWD_PAGE_SHIFT) * GC_FWD_WORDS_PER_PAGE;
     live = 0;
     while (w < (g >> 5))
         live += gc_popcount32(gc_fwd_bits[w++]);
     live += gc_popcount32(gc_fwd_bits[w] & ((1u << (g & 31)) - 1u));
     fwd = gc_fwd_page[obj >> GC_FWD_PAGE_SHIFT] + (live << GC_FWD_ALIGN_SHIFT);
     if (jit_pinned_count > 0)
-        fwd += gc_fwd_pin_gaps(obj & ~(GC_FWD_PAGE - 1), obj);
+        fwd += gc_fwd_pin_gaps((uint32_t)obj & ~(GC_FWD_PAGE - 1), (uint32_t)obj);
     /* An offset inside a live object (never a valid CL_Obj, but a
      * conservative or corrupt slot can hold one) moves with its object:
      * the formula above is exact for interior granules too. */
@@ -605,7 +605,7 @@ uint32_t gc_free_gap_chunk(uint32_t total, uint32_t align)
  * thread them onto the free list, so the arena's linear "walk by header
  * size" stays consistent across the gap.  Mirrors gc_sweep's free-block
  * format (size in the header low bits, type/mark = 0 → an unmarked block
- * the walk skips).  Splits gaps larger than the 23-bit size field into
+ * the walk skips).  Splits gaps larger than the header's size field into
  * multiple blocks (see gc_free_gap_chunk for the remainder invariant).
  * `total` is always a CL_ALIGN multiple and, when non-zero,
  * >= CL_MIN_ALLOC_SIZE (>= sizeof(CL_FreeBlock)), so every piece can
@@ -625,7 +625,7 @@ static void gc_make_free_gap(uint32_t offset, uint32_t total)
              * whose car is the next object's header word.  The space is
              * reclaimed by the next compaction. */
             ((CL_Header *)(cl_heap.arena + offset))->header =
-                (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | chunk;
+                CL_MAKE_DEAD_HDR(chunk);
             if (GC_HDR_CROSSES(offset, chunk))
                 gc_hdr_note(offset, chunk);
             return;

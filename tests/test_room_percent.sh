@@ -46,11 +46,18 @@ cat > "$WORK/room.lisp" <<'EOF'
 (format t "LEN=~D~%" (reduce #'+ *big* :key #'length))
 EOF
 
+# The same vectors take twice the memory in the 64-bit layout (OBJ64=1).
+HEAP=64M; ARENA=67108864
+case "$("$AMILISP" --no-userinit --non-interactive \
+        --eval '(print (> most-positive-fixnum (expt 2 32)))' </dev/null 2>&1 | tail -1)" in
+    T*) HEAP=128M; ARENA=134217728 ;;
+esac
+
 if [ -n "$TIMEOUT" ]; then
-    out=$("$TIMEOUT" 60 "$AMILISP" --no-userinit --heap 64M --non-interactive \
+    out=$("$TIMEOUT" 60 "$AMILISP" --no-userinit --heap "$HEAP" --non-interactive \
           --load "$WORK/room.lisp" 2>&1)
 else
-    out=$("$AMILISP" --no-userinit --heap 64M --non-interactive \
+    out=$("$AMILISP" --no-userinit --heap "$HEAP" --non-interactive \
           --load "$WORK/room.lisp" 2>&1)
 fi
 
@@ -63,7 +70,7 @@ tot=$(echo "$line" | sed -n 's/^ *[0-9]* \/ \([0-9][0-9]*\) bytes used.*/\1/p')
 pct=$(echo "$line" | sed -n 's/.*(\([0-9][0-9]*\)%).*/\1/p')
 
 check "ROOM prints the heap line" "yes" "$([ -n "$used" ] && [ -n "$tot" ] && [ -n "$pct" ] && echo yes)"
-check "the arena is the 64M asked for" "67108864" "$tot"
+check "the arena is the size asked for" "$ARENA" "$tot"
 check "more than 42 MB are in use (the overflow region)" "yes" \
       "$([ "${used:-0}" -gt 44040192 ] && echo yes)"
 # Both numbers fit a shell integer; expr-free arithmetic for dash/ash.

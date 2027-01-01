@@ -364,7 +364,7 @@ static void *alloc_from_free_list(uint32_t *sizep, uint32_t max_steps)
         if (max_steps && ++steps > max_steps)
             return NULL;
         if (block->size >= size) {
-            uint32_t remainder = block->size - size;
+            uint32_t remainder = (uint32_t)block->size - size;
             if (remainder >= CL_MIN_ALLOC_SIZE) {
                 /* Split block */
                 uint32_t new_off = cur_off + size;
@@ -382,7 +382,7 @@ static void *alloc_from_free_list(uint32_t *sizep, uint32_t max_steps)
                     gc_hdr_note(new_off, remainder);
             } else {
                 /* Use entire block — report actual size so header matches */
-                size = block->size;
+                size = (uint32_t)block->size;
                 *sizep = size;
                 *prev_off = block->next_offset;
             }
@@ -672,7 +672,7 @@ void gc_sweep(void)
             cl_heap.total_allocated += size;
         } else {
             /* Dead object — finalize, then add to free list and coalesce.
-             * Limit coalesced size to CL_HDR_SIZE_MASK (23 bits, ~8MB) because
+             * Limit coalesced size to CL_HDR_SIZE_MASK (23 bits, ~8MB; 31 under CL_OBJ64) because
              * free block's size field occupies the same position as the object
              * header, and the next sweep reads CL_HDR_SIZE() which masks to
              * 23 bits.  Blocks larger than that would be mis-parsed. */
@@ -688,7 +688,7 @@ void gc_sweep(void)
                 uint32_t next_size = next->header & CL_HDR_SIZE_MASK;
                 if (next_size == 0) break;
                 if (next->header & CL_HDR_MARK_BIT) break;  /* Next is live */
-                if (total + next_size > CL_HDR_SIZE_MASK) break;  /* Would overflow 23-bit size */
+                if (total + next_size > CL_HDR_SIZE_MASK) break;  /* Would overflow the size field */
                 /* Finalize the coalesced dead object too */
                 gc_finalize_dead((uint8_t *)next);
                 total += next_size;

@@ -1452,7 +1452,7 @@ static void *tlab_list_builder(void *arg)
 {
     TlabWorkerCtx *ctx = (TlabWorkerCtx *)arg;
     CL_Thread *t = &ctx->thread;
-    int i;
+    int i, g;
     CL_Obj list = CL_NIL;
 
     platform_tls_set(t);
@@ -1468,6 +1468,8 @@ static void *tlab_list_builder(void *arg)
         str = cl_make_string(nb, (uint32_t)strlen(nb));
         pair = cl_cons(CL_MAKE_FIXNUM(i), str);
         list = cl_cons(pair, list);
+        for (g = 0; g < 8; g++)             /* garbage to collect */
+            cl_cons(CL_NIL, CL_NIL);
     }
 
     ctx->result_ok = 1;
@@ -1507,13 +1509,15 @@ TEST(tlab_concurrent_refills_and_gc)
     void *handles[4];
     TlabWorkerCtx workers[4];
     int i;
-    uint32_t refills_before;
+    uint32_t refills_before, gcs_before;
 
-    /* 512K heap → 8K chunks; 4 workers × 2000 pairs (cons+string ≈ 48+
-     * bytes each) → each worker refills its TLAB many times and the
-     * combined churn forces several STW GC cycles mid-allocation. */
-    reinit_heap(512 * 1024);
+    /* 1M heap → 16K chunks; 4 workers × 2000 pairs (two conses and a string,
+     * 56-72 bytes) plus 8 garbage conses each: every worker refills its TLAB
+     * many times, and the churn of 1.5 MB and more does not fit without STW
+     * GC cycles mid-allocation. */
+    reinit_heap(1024 * 1024);
     refills_before = cl_heap.tlab_refills;
+    gcs_before = cl_heap.gc_count;
 
     for (i = 0; i < 4; i++) {
         memset(&workers[i], 0, sizeof(TlabWorkerCtx));
@@ -1525,15 +1529,19 @@ TEST(tlab_concurrent_refills_and_gc)
 
     for (i = 0; i < 4; i++)
         platform_thread_create(&handles[i], tlab_list_builder, &workers[i], 0);
+    /* A join is a blocking call: a worker's GC must not wait for us. */
+    cl_gc_enter_safe_region();
     for (i = 0; i < 4; i++)
         platform_thread_join(handles[i], NULL);
+    cl_gc_leave_safe_region();
 
     for (i = 0; i < 4; i++)
         ASSERT_EQ_INT(workers[i].result_ok, 1);
 
     /* The fast path must actually have engaged — otherwise this test is
-     * vacuously green while the TLAB never ran. */
+     * vacuously green while the TLAB never ran.  So must the collector. */
     ASSERT(cl_heap.tlab_refills > refills_before);
+    ASSERT(cl_heap.gc_count > gcs_before);
 
     reinit_heap(4 * 1024 * 1024);
 }

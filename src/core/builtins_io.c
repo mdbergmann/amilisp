@@ -1191,7 +1191,7 @@ static int make_fasl_cache_path(const char *input, char *output, uint32_t outsiz
     /* Build cache root — include FASL format version so bumping
        CL_FASL_VERSION automatically invalidates stale caches. */
 #ifdef PLATFORM_AMIGA
-    snprintf(root, sizeof(root), "S:amilisp/faslcache/%s-fasl%d/",
+    snprintf(root, sizeof(root), "S:amilisp/faslcache/%s-fasl%d" CL_FASL_LAYOUT_SUFFIX "/",
              CL_VERSION_STRING, CL_FASL_VERSION);
     /* Transform "DH0:path" -> "DH0/path" by replacing ':' with '/' */
     {
@@ -1212,7 +1212,7 @@ static int make_fasl_cache_path(const char *input, char *output, uint32_t outsiz
         const char *override =
             platform_getenv("AMILISP_FASL_CACHE_DIR", envbuf, sizeof(envbuf));
         if (override && override[0]) {
-            snprintf(root, sizeof(root), "%s/amilisp-%s-fasl%d/",
+            snprintf(root, sizeof(root), "%s/amilisp-%s-fasl%d" CL_FASL_LAYOUT_SUFFIX "/",
                      override, CL_VERSION_STRING, CL_FASL_VERSION);
         } else {
             const char *home = platform_getenv("HOME", envbuf, sizeof(envbuf));
@@ -1223,7 +1223,7 @@ static int make_fasl_cache_path(const char *input, char *output, uint32_t outsiz
                 home = platform_getenv("USERPROFILE", envbuf, sizeof(envbuf));
 #endif
             if (!home) return 0;
-            snprintf(root, sizeof(root), "%s/.cache/common-lisp/amilisp-%s-fasl%d/",
+            snprintf(root, sizeof(root), "%s/.cache/common-lisp/amilisp-%s-fasl%d" CL_FASL_LAYOUT_SUFFIX "/",
                      home, CL_VERSION_STRING, CL_FASL_VERSION);
         }
     }
@@ -3093,19 +3093,21 @@ static CL_Obj bi_disassemble(CL_Obj *args, int n)
 
 /* --- Timing --- */
 
-/* The TIME start-value helpers mask with CL_FIXNUM_MAX (30 bits): anything
- * wider no longer fits the tagged-fixnum encoding and reads back negative.
- * %TIME-REPORT's wraparound arithmetic uses the same modulus. */
+/* The TIME start-value helpers mask with CL_FIXNUM_MAX: anything wider no
+ * longer fits the tagged-fixnum encoding and reads back negative.
+ * %TIME-REPORT's wraparound arithmetic uses the same modulus (in the 64-bit
+ * layout that leaves the uint32_t arithmetic itself, modulo 2^32). */
+#define TIME_MASK ((uint32_t)CL_FIXNUM_MAX)
 static CL_Obj bi_get_internal_time(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(platform_time_ms() & CL_FIXNUM_MAX));
+    return CL_MAKE_FIXNUM((CL_Fix)(platform_time_ms() & CL_FIXNUM_MAX));
 }
 
 static CL_Obj bi_get_run_time(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(platform_run_time_ms() & (uint64_t)CL_FIXNUM_MAX));
+    return CL_MAKE_FIXNUM((CL_Fix)(platform_run_time_ms() & TIME_MASK));
 }
 
 /* (%BOOT-QUIET-P) -> T unless --boot-log was given.  Used by
@@ -3153,13 +3155,13 @@ static CL_Obj bi_get_bytes_consed(CL_Obj *args, int n)
      * so TIME sees the cons it just did. */
     uint32_t consed = (uint32_t)cl_heap.total_consed + CT->alloc_consed;
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(consed & CL_FIXNUM_MAX));
+    return CL_MAKE_FIXNUM((CL_Fix)(consed & CL_FIXNUM_MAX));
 }
 
 static CL_Obj bi_get_gc_count(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)(cl_heap.gc_count & CL_FIXNUM_MAX));
+    return CL_MAKE_FIXNUM((CL_Fix)(cl_heap.gc_count & CL_FIXNUM_MAX));
 }
 
 /* ext:gc — trigger garbage collection + pending compaction */
@@ -3194,9 +3196,9 @@ static CL_Obj bi_ext_gc_mark_stats(CL_Obj *args, int n)
     uint32_t cap, grows, rescans;
     CL_UNUSED(args); CL_UNUSED(n);
     cl_gc_mark_stack_stats(&cap, &grows, &rescans);
-    return cl_cons(CL_MAKE_FIXNUM((int32_t)cap),
-                   cl_cons(CL_MAKE_FIXNUM((int32_t)grows),
-                           cl_cons(CL_MAKE_FIXNUM((int32_t)rescans),
+    return cl_cons(CL_MAKE_FIXNUM((CL_Fix)cap),
+                   cl_cons(CL_MAKE_FIXNUM((CL_Fix)grows),
+                           cl_cons(CL_MAKE_FIXNUM((CL_Fix)rescans),
                                    CL_NIL)));
 }
 
@@ -3211,7 +3213,7 @@ static CL_Obj bi_ext_gc_mark_stats(CL_Obj *args, int n)
 static CL_Obj bi_ext_gc_fwd_bytes(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return CL_MAKE_FIXNUM((int32_t)cl_gc_fwd_bytes());
+    return CL_MAKE_FIXNUM((CL_Fix)cl_gc_fwd_bytes());
 }
 
 /* (ext:%fasl-registry-stats) — the calling thread's active FASL readers and
@@ -3223,8 +3225,8 @@ static CL_Obj bi_ext_gc_fwd_bytes(CL_Obj *args, int n)
 static CL_Obj bi_ext_fasl_registry_stats(CL_Obj *args, int n)
 {
     CL_UNUSED(args); CL_UNUSED(n);
-    return cl_list2(CL_MAKE_FIXNUM((int32_t)cl_fasl_reader_save_count()),
-                    CL_MAKE_FIXNUM((int32_t)cl_fasl_writer_save_count()));
+    return cl_list2(CL_MAKE_FIXNUM((CL_Fix)cl_fasl_reader_save_count()),
+                    CL_MAKE_FIXNUM((CL_Fix)cl_fasl_writer_save_count()));
 }
 
 /* (ext:%bytecode-offheap-stats) — off-heap bytecode payload returned to the
@@ -3244,8 +3246,8 @@ static CL_Obj bi_ext_bytecode_offheap_stats(CL_Obj *args, int n)
     uint32_t bytes, count;
     CL_UNUSED(args); CL_UNUSED(n);
     cl_gc_offheap_stats(&bytes, &count);
-    return cl_cons(CL_MAKE_FIXNUM((int32_t)bytes),
-                   cl_cons(CL_MAKE_FIXNUM((int32_t)count), CL_NIL));
+    return cl_cons(CL_MAKE_FIXNUM((CL_Fix)bytes),
+                   cl_cons(CL_MAKE_FIXNUM((CL_Fix)count), CL_NIL));
 }
 
 /* (ext:%compiler-pool-stats) — the compiler's working memory, also outside
@@ -3263,12 +3265,12 @@ static CL_Obj bi_ext_compiler_pool_stats(CL_Obj *args, int n)
     CL_UNUSED(args); CL_UNUSED(n);
     cl_compiler_pool_stats(&st);
     CL_GC_PROTECT(result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.const_max), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.code_max), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.largest_parked), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.buffer_bytes), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.block_bytes), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)st.parked), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.const_max), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.code_max), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.largest_parked), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.buffer_bytes), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.block_bytes), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)st.parked), result);
     CL_GC_UNPROTECT(1);
     return result;
 }
@@ -3293,10 +3295,10 @@ static CL_Obj bi_ext_gc_time_stats(CL_Obj *args, int n)
     cl_gc_time_stats(&stw, &mark, &sweep, &compact);
     cl_gc_stw_stats(&stops, &stw_max, &skips);
     CL_GC_PROTECT(result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(skips & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(skips & CL_FIXNUM_MAX)), result);
     f = cl_make_double_float((double)stw_max / 1e6);
     result = cl_cons(f, result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(stops & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(stops & CL_FIXNUM_MAX)), result);
     f = cl_make_double_float((double)compact / 1e6);
     result = cl_cons(f, result);
     f = cl_make_double_float((double)sweep / 1e6);
@@ -3305,8 +3307,8 @@ static CL_Obj bi_ext_gc_time_stats(CL_Obj *args, int n)
     result = cl_cons(f, result);
     f = cl_make_double_float((double)stw / 1e6);
     result = cl_cons(f, result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.compact_count & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.gc_count & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.compact_count & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.gc_count & CL_FIXNUM_MAX)), result);
     CL_GC_UNPROTECT(1);
     return result;
 }
@@ -3325,15 +3327,15 @@ static CL_Obj bi_ext_heap_stats(CL_Obj *args, int n)
     CL_UNUSED(args); CL_UNUSED(n);
     cl_heap_free_list_stats(&blocks, &bytes, &largest);
     CL_GC_PROTECT(result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(largest & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(bytes & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(blocks & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.tlab_refills & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.freelist_steps & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)((uint32_t)cl_heap.total_consed & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.total_allocated & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.bump & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(cl_heap.arena_size & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(largest & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(bytes & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(blocks & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.tlab_refills & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.freelist_steps & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)((uint32_t)cl_heap.total_consed & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.total_allocated & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.bump & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(cl_heap.arena_size & CL_FIXNUM_MAX)), result);
     CL_GC_UNPROTECT(1);
     return result;
 }
@@ -3353,12 +3355,12 @@ static CL_Obj bi_ext_gengc_stats(CL_Obj *args, int n)
     CL_UNUSED(args); CL_UNUSED(n);
     cl_gengc_stats(&minors, &minor_us, &promoted, &old_top, &dirty_last);
     CL_GC_PROTECT(result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(dirty_last & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(old_top & CL_FIXNUM_MAX)), result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(promoted & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(dirty_last & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(old_top & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(promoted & CL_FIXNUM_MAX)), result);
     f = cl_make_double_float((double)minor_us / 1e6);
     result = cl_cons(f, result);
-    result = cl_cons(CL_MAKE_FIXNUM((int32_t)(minors & CL_FIXNUM_MAX)), result);
+    result = cl_cons(CL_MAKE_FIXNUM((CL_Fix)(minors & CL_FIXNUM_MAX)), result);
     result = cl_cons(cl_gengc_enabled() ? CL_T : CL_NIL, result);
     CL_GC_UNPROTECT(1);
     return result;
@@ -3409,8 +3411,8 @@ static CL_Obj bi_ext_stream_outbuf_stats(CL_Obj *args, int n)
     uint32_t used, capacity;
     CL_UNUSED(args); CL_UNUSED(n);
     cl_stream_outbuf_table_stats(&used, &capacity);
-    return cl_cons(CL_MAKE_FIXNUM((int32_t)used),
-                   cl_cons(CL_MAKE_FIXNUM((int32_t)capacity), CL_NIL));
+    return cl_cons(CL_MAKE_FIXNUM((CL_Fix)used),
+                   cl_cons(CL_MAKE_FIXNUM((CL_Fix)capacity), CL_NIL));
 }
 
 /* (ext:%gc-audit-roots) — count double-registered GC roots (global vs.
@@ -3513,28 +3515,28 @@ static CL_Obj bi_time_report(CL_Obj *args, int n)
     start_consed = (uint32_t)CL_FIXNUM_VAL(args[1]);
     start_gc = (uint32_t)CL_FIXNUM_VAL(args[2]);
 
-    end_time = platform_time_ms() & CL_FIXNUM_MAX;
-    end_consed = (uint32_t)cl_heap.total_consed & CL_FIXNUM_MAX;
-    end_gc = cl_heap.gc_count & CL_FIXNUM_MAX;
+    end_time = platform_time_ms() & TIME_MASK;
+    end_consed = (uint32_t)cl_heap.total_consed & TIME_MASK;
+    end_gc = cl_heap.gc_count & TIME_MASK;
 
     elapsed = (end_time >= start_time)
         ? (end_time - start_time)
-        : ((CL_FIXNUM_MAX - start_time) + end_time + 1);
+        : ((TIME_MASK - start_time) + end_time + 1);
     bytes_consed = (end_consed >= start_consed)
         ? (end_consed - start_consed)
-        : ((CL_FIXNUM_MAX - start_consed) + end_consed + 1);
+        : ((TIME_MASK - start_consed) + end_consed + 1);
     gc_cycles = (end_gc >= start_gc)
         ? (end_gc - start_gc)
-        : ((CL_FIXNUM_MAX - start_gc) + end_gc + 1);
+        : ((TIME_MASK - start_gc) + end_gc + 1);
 
     /* 4th arg (start run/CPU time) is optional: bytecode compiled before it
      * existed (stale user .fasl) still calls with 3 args. */
     if (n >= 4) {
         start_run = (uint32_t)CL_FIXNUM_VAL(args[3]);
-        end_run = (uint32_t)(platform_run_time_ms() & (uint64_t)CL_FIXNUM_MAX);
+        end_run = (uint32_t)(platform_run_time_ms() & TIME_MASK);
         cpu_elapsed = (end_run >= start_run)
             ? (end_run - start_run)
-            : ((CL_FIXNUM_MAX - start_run) + end_run + 1);
+            : ((TIME_MASK - start_run) + end_run + 1);
         snprintf(buf, sizeof(buf),
                  "Evaluation took %lu ms real, %lu ms cpu; %lu bytes consed; %lu GC cycles; %lu/%lu heap bytes used.\n",
                  (unsigned long)elapsed,
@@ -4483,7 +4485,7 @@ static CL_Obj bi_unpack_byterun1(CL_Obj *args, int n)
             out += cnt;
         }                               /* 128: no-op */
     }
-    return CL_MAKE_FIXNUM((int32_t)pos);
+    return CL_MAKE_FIXNUM((CL_Fix)pos);
 }
 
 /* (ext:copy-rows dst src count chunk dst-start dst-stride src-start src-stride)
@@ -5054,7 +5056,7 @@ static const char *copy_iface_arg(CL_Obj obj, const char *who, char *buf, uint32
     if (CL_FIXNUM_P(obj)) {
         if (CL_FIXNUM_VAL(obj) <= 0)
             cl_error(CL_ERR_TYPE, "%s: an interface index must be a positive integer", who);
-        snprintf(buf, size, "%ld", (long)CL_FIXNUM_VAL(obj));
+        snprintf(buf, size, "%" CL_PRI_FIX, CL_FIX_ARG(CL_FIXNUM_VAL(obj)));
         return buf;
     }
     copy_string_arg(obj, who, "interface", buf, size);

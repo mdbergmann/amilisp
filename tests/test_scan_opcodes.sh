@@ -220,7 +220,7 @@ cat > "$WORK/sem.lisp" <<'EOF'
 (r "schar-oob" (err-text (a-schar "abc" 3)))
 (r "schar-negative" (err-text (a-schar "abc" -1)))
 (r "char-float-index" (err-text (a-char "abc" 1.0)))
-(r "aref-bignum-index" (err-text (a-aref "abc" (expt 2 40))))
+(r "aref-bignum-index" (err-text (a-aref "abc" (expt 2 70))))
 (r "svref-oob" (err-text (a-svref (vector 1) 1)))
 (r "aref-oob" (err-text (a-aref (vector 1) 5)))
 (r "aref-string-oob" (err-text (a-aref "ab" 2)))
@@ -248,8 +248,8 @@ cat > "$WORK/sem.lisp" <<'EOF'
 (dolist (pair `((1 2) (2 1) (2 2)
                 (,(expt 2 40) 1) (1 ,(expt 2 40)) (,(expt 2 40) ,(expt 2 40))
                 (1.5 2) (2 1.5) (1.0 1) (1/2 1/3) (1/3 1/2) (1/2 0.5)
-                (,most-positive-fixnum ,most-negative-fixnum)
-                (,most-negative-fixnum ,most-positive-fixnum)
+                (1073741823 -1073741824) (-1073741824 1073741823)
+                (,(1- (expt 2 62)) ,(- (expt 2 62))) (,(- (expt 2 62)) ,(1- (expt 2 62)))
                 (-1 0) (0 -1) (-5 -5)))
   (let ((a (first pair)) (b (second pair)))
     (format t "cmp ~S ~S = ~S~%" a b
@@ -368,6 +368,8 @@ check_contains "cmp ratios 2"      'cmp 1/3 1/2 = (T NIL T NIL NIL NIL T T)' "$o
 check_contains "cmp ratio float"   'cmp 1/2 0.5 = (NIL NIL T T T T NIL NIL)' "$out"
 check_contains "cmp fixnum max min" 'cmp 1073741823 -1073741824 = (NIL T NIL T NIL T NIL T)' "$out"
 check_contains "cmp fixnum min max" 'cmp -1073741824 1073741823 = (T NIL T NIL NIL NIL T T)' "$out"
+check_contains "cmp 62 bits max min" 'cmp 4611686018427387903 -4611686018427387904 = (NIL T NIL T NIL T NIL T)' "$out"
+check_contains "cmp 62 bits min max" 'cmp -4611686018427387904 4611686018427387903 = (T NIL T NIL NIL NIL T T)' "$out"
 check_contains "cmp -1 0"          'cmp -1 0 = (T NIL T NIL NIL NIL T T)' "$out"
 check_contains "cmp 0 -1"          'cmp 0 -1 = (NIL T NIL T NIL T NIL T)' "$out"
 check_contains "cmp -5 -5"         'cmp -5 -5 = (NIL NIL T T T T NIL NIL)' "$out"

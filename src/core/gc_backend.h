@@ -388,7 +388,7 @@ CL_ALWAYS_INLINE void *gcb_alloc_fast(uint32_t *sizep, int multi,
 #endif
 #define CL_GC_LINE_SIZE  (1u << CL_GC_LINE_SHIFT)
 
-extern uint32_t gc_hdr_xor;        /* 0 or CL_HDR_MARK_BIT: the mark sense */
+extern CL_HdrWord gc_hdr_xor;        /* 0 or CL_HDR_MARK_BIT: the mark sense */
 extern uint8_t *im_line_map;       /* one byte per line, see above */
 extern uint8_t  im_epoch;          /* 1..255, never 0 (0 = available) */
 extern uint32_t im_marked_bytes;   /* live bytes found by the last trace */
@@ -433,7 +433,7 @@ CL_ALWAYS_INLINE void im_stamp_lines(uint8_t *map, uint8_t e,
  * a child is validated is not a word here: it is a compile-time
  * constant of the drain that expands the visit (gc_trace.c). */
 #define GCB_MARK_CTX_FIELDS \
-    uint32_t xor_; uint8_t *map; uint32_t marked; uint8_t epoch;
+    CL_HdrWord xor_; uint8_t *map; uint32_t marked; uint8_t epoch;
 #define GCB_MARK_CTX_LOAD(c) \
     ((c)->xor_ = gc_hdr_xor, (c)->map = im_line_map, (c)->epoch = im_epoch, \
      (c)->marked = 0)
@@ -502,7 +502,7 @@ void im_debug_badmark(uint32_t off);
  * traces a dead block. */
 CL_ALWAYS_INLINE void gcb_format_dead(uint32_t off, uint32_t len)
 {
-    CL_HDR(cl_heap.arena + off) = (CL_TYPE_DEAD << CL_HDR_TYPE_SHIFT) | len;
+    CL_HDR(cl_heap.arena + off) = CL_MAKE_DEAD_HDR(len);
 }
 
 /* Cut *sizep bytes from t's chunk (rem = alloc_lim - alloc_cur >= size);

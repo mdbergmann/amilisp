@@ -48,8 +48,8 @@ static CL_Obj double_int_to_obj(double val);
    so the result is an integer. */
 static CL_Obj double_to_integer(double val)
 {
-    if (val >= (double)CL_FIXNUM_MIN && val <= (double)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)val);
+    if (CL_DOUBLE_IN_FIXNUM_RANGE(val))
+        return CL_MAKE_FIXNUM((CL_Fix)val);
     return cl_float_to_exact_rational(cl_make_double_float(val));
 }
 
@@ -420,8 +420,8 @@ static CL_Obj bi_rem(CL_Obj *args, int n)
     }
     /* Integer case */
     if (CL_FIXNUM_P(args[0]) && CL_FIXNUM_P(args[1])) {
-        int32_t va = CL_FIXNUM_VAL(args[0]);
-        int32_t vb = CL_FIXNUM_VAL(args[1]);
+        CL_Fix va = CL_FIXNUM_VAL(args[0]);
+        CL_Fix vb = CL_FIXNUM_VAL(args[1]);
         if (vb == 0) cl_error(CL_ERR_DIVZERO, "Division by zero");
         return CL_MAKE_FIXNUM(va % vb);
     }
@@ -1246,8 +1246,8 @@ static CL_Obj bi_decode_float(CL_Obj *args, int n)
    Value must be a non-negative whole number ≤ 2^53. */
 static CL_Obj double_int_to_obj(double val)
 {
-    if (val <= (double)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)val);
+    if (CL_DOUBLE_IN_FIXNUM_RANGE(val))
+        return CL_MAKE_FIXNUM((CL_Fix)val);
     /* Split into hi*65536 + lo using 16-bit chunks (like bignum limbs) */
     {
         uint32_t lo, mid, hi;
@@ -1258,13 +1258,13 @@ static CL_Obj double_int_to_obj(double val)
         val = (val - mid) / 65536.0;
         hi = (uint32_t)val;
         /* result = hi * 65536^2 + mid * 65536 + lo */
-        result = CL_MAKE_FIXNUM((int32_t)lo);
+        result = CL_MAKE_FIXNUM((CL_Fix)lo);
         CL_GC_PROTECT(result);
-        term = cl_arith_mul(CL_MAKE_FIXNUM((int32_t)mid), CL_MAKE_FIXNUM(65536));
+        term = cl_arith_mul(CL_MAKE_FIXNUM((CL_Fix)mid), CL_MAKE_FIXNUM(65536));
         result = cl_arith_add(result, term);
         if (hi > 0) {
             /* hi * 65536 * 65536 = hi * (65536^2) */
-            term = cl_arith_mul(CL_MAKE_FIXNUM((int32_t)hi), CL_MAKE_FIXNUM(65536));
+            term = cl_arith_mul(CL_MAKE_FIXNUM((CL_Fix)hi), CL_MAKE_FIXNUM(65536));
             term = cl_arith_mul(term, CL_MAKE_FIXNUM(65536));
             result = cl_arith_add(result, term);
         }
@@ -1347,7 +1347,7 @@ static CL_Obj float_bits_u64_to_obj(uint64_t v)
     CL_Obj bn;
     CL_Bignum *b;
     if (v <= (uint64_t)CL_FIXNUM_MAX)
-        return CL_MAKE_FIXNUM((int32_t)v);
+        return CL_MAKE_FIXNUM((CL_Fix)v);
     bn = cl_make_bignum(4, 0);
     b = (CL_Bignum *)CL_OBJ_TO_PTR(bn);
     b->limbs[0] = (uint16_t)(v & 0xFFFF);

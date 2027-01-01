@@ -288,6 +288,19 @@ void gc_verify_after_sweep(void);
  *   GC_BYTECODE_TAIL(bc)    extra work for TYPE_BYTECODE (native reloc forward)
  *   GC_STREAM_TAIL(st)      extra work for TYPE_STREAM   (outbuf pin)
  * and #undef them afterward. */
+#ifdef CL_OBJ64
+/* A heap reference kept in a 32-bit word of the object (an offset fits):
+ * visited through a CL_Obj copy, written back only when it moved. */
+#define GC_VISIT_REF32(slot)                                                  \
+    do {                                                                      \
+        CL_Obj ref_ = (slot);                                                 \
+        GC_VISIT(ref_);                                                       \
+        if (ref_ != (slot)) (slot) = (uint32_t)ref_;                          \
+    } while (0)
+#else
+#define GC_VISIT_REF32(slot) GC_VISIT(slot)
+#endif
+
 #define GC_WALK_OBJ_CHILDREN(ptr, type)                                       \
     switch (type) {                                                           \
     case TYPE_CONS: {                                                         \
@@ -458,7 +471,7 @@ void gc_verify_after_sweep(void);
          * to its backing bit vector (types.h). */                           \
         CL_BitVector *bv = (CL_BitVector *)(ptr);                             \
         if (bv->flags & CL_VEC_FLAG_DISPLACED)                                \
-            GC_VISIT(bv->store[0]);                                           \
+            GC_VISIT_REF32(bv->store[0]);                                     \
         break;                                                               \
     }                                                                        \
     case TYPE_STRING:                                                         \

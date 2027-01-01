@@ -1272,7 +1272,7 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
         {
             uint32_t pos = st->position;
             uint32_t back = unread_char_bytes(st);
-            return CL_MAKE_FIXNUM((int32_t)(pos > back ? pos - back : 0));
+            return CL_MAKE_FIXNUM((CL_Fix)(pos > back ? pos - back : 0));
         }
     }
     if (st->stream_type != CL_STREAM_FILE)
@@ -1330,7 +1330,7 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
         if (pos < 0) pos = 0;
         if (pos > (long)CL_FIXNUM_MAX)
             return cl_bignum_from_uint32((uint32_t)pos);
-        return CL_MAKE_FIXNUM((int32_t)pos);
+        return CL_MAKE_FIXNUM((CL_Fix)pos);
     }
 }
 
@@ -1344,7 +1344,7 @@ static CL_Obj bi_file_length(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "FILE-LENGTH: not a stream");
     st = (CL_Stream *)CL_OBJ_TO_PTR(args[0]);
     if (st->stream_type == CL_STREAM_CBUF)
-        return CL_MAKE_FIXNUM((int32_t)st->out_buf_len);
+        return CL_MAKE_FIXNUM((CL_Fix)st->out_buf_len);
     if (st->stream_type != CL_STREAM_FILE)
         return CL_NIL;
     cur = platform_file_position((PlatformFile)st->handle_id);
@@ -1354,7 +1354,7 @@ static CL_Obj bi_file_length(CL_Obj *args, int n)
     if (end < 0) return CL_NIL;
     if (end > (long)CL_FIXNUM_MAX)
         return cl_bignum_from_uint32((uint32_t)end);
-    return CL_MAKE_FIXNUM((int32_t)end);
+    return CL_MAKE_FIXNUM((CL_Fix)end);
 }
 
 /* --- Time functions (Step 10) --- */

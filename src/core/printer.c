@@ -224,7 +224,7 @@ static void circle_clear(void)
 static uint32_t circle_hash(CL_Obj obj)
 {
     /* Simple hash for arena offsets: multiply and shift */
-    uint32_t h = obj;
+    uint32_t h = CL_OBJ_HASH32(obj);
     h ^= h >> 16;
     h *= 0x45d9f3b;
     h ^= h >> 16;
@@ -537,12 +537,12 @@ static void out_radix_prefix(int32_t base)
     }
 }
 
-static void out_integer(int32_t val, int32_t base, int radix)
+static void out_integer(CL_Fix val, int32_t base, int radix)
 {
     static const char digit_chars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    char buf[40]; /* enough for 32-bit binary + prefix + sign */
+    char buf[CL_FIXNUM_BITS + 9]; /* enough for binary + prefix + sign */
     int pos = 0;
-    uint32_t uval;
+    CL_UFix uval;
     int negative = 0;
 
     if (radix)
@@ -551,14 +551,9 @@ static void out_integer(int32_t val, int32_t base, int radix)
     /* Handle sign */
     if (val < 0) {
         negative = 1;
-        /* Handle INT32_MIN carefully */
-        if (val == (int32_t)0x80000000) {
-            uval = (uint32_t)0x80000000;
-        } else {
-            uval = (uint32_t)(-val);
-        }
+        uval = (CL_UFix)(-val);     /* a fixnum is never the C type's MIN */
     } else {
-        uval = (uint32_t)val;
+        uval = (CL_UFix)val;
     }
 
     /* Convert to digits in reverse */

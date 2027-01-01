@@ -1,6 +1,6 @@
 # 64-bit object word (`OBJ64=1`)
 
-Status: step 1 in the tree; steps 2-4 open.
+Status: steps 1 and 2 in the tree; steps 3 and 4 open.
 
 ## Goal
 
@@ -23,9 +23,18 @@ Baseline 2027-01-01 (5ab37fbc): 959,364 bytes, text 867,208.
 | `CL_Fix` (holds any fixnum) | `int32_t` | `int64_t` |
 | fixnum | 31 bits | 63 bits |
 | heap reference | 32-bit arena offset | the same, zero-extended |
+| heap header (`CL_HdrWord`) | 32 bits, size field 23 bits | 64 bits, size field 31 bits |
+| largest object | 8 MB | 2 GB |
+| `ARRAY-DIMENSION-LIMIT`, `ARRAY-TOTAL-SIZE-LIMIT` | 2^20 | 2^27 |
+| cons | 12 bytes, 16 on a 64-bit host | 24 bytes |
 
 Tag bits are unchanged. The `10` tag has room for immediate single-floats
 later. The arena stays capped at 4 GB.
+
+The header was widened (decided 2027-01-01) because 8-byte slots would
+otherwise have halved the longest vector. Most objects had 4 bytes of padding
+after the old header, so they do not grow; strings and a few small objects take
+up to 8 bytes more.
 
 ## Reading a fixnum in C
 
@@ -43,32 +52,20 @@ later. The arena stays capped at 4 GB.
   sign-extends the first and normalizes the second to a fixnum.
 - FASLs shipped for the Amiga are built by a 32-bit-layout host binary, so no
   64-bit `most-positive-fixnum` or fixnum type decision is baked in.
-- The FASL cache directory and the image header carry the word size.
+- The FASL cache directory ends in `-obj64` in the 64-bit layout. An image of
+  the other layout is refused: the struct sizes in its fingerprint differ.
 
 ## Steps
 
 1. **Preparation.** `CL_Fix`, `CL_FIXNUM_INT32`, `sizeof(CL_Obj)` for
    hard-coded word sizes. No behavior change.
-2. **Interpreter.** `make host OBJ64=1` in its own build directory, JIT off,
-   through `make test` and `make test-gc-stress`.
-   The worklist is what clang reports with
-   `-DCL_OBJ64 -Wshorten-64-to-32 -Wall -Wextra`, plus what it cannot see:
-   - explicit casts around `CL_FIXNUM_VAL`
-   - fixnum `+ - *` overflow checks (the 32-bit trick of a wider sum does not
-     carry over to `*`), and bignum code that assumes a fixnum is 2 limbs
-   - `uint32_t` variables and tables that hold a `CL_Obj`
-   - `platform_atomic_cas` on a cell, which is 32 bits wide
-   - image roots, written as 4 bytes each
-   - `GC_BYTECODE_TAIL` relocations, which patch 4 bytes
+2. **Interpreter.** `make host OBJ64=1` in `build/host-obj64`, JIT off. Takes
+   every gate: `make test OBJ64=1`, `make test-gc-stress OBJ64=1`,
+   `make test-memleak OBJ64=1`, and `GC=immix` with it.
+   Tests for the layout: `tests/test_int_edges.sh` (arithmetic around 2^30,
+   2^32, 2^62 and 2^64, also in the Amiga suite) and `tests/test_obj64.sh`.
 3. **arm64 JIT** (`jit_a64.c`), then bench-opt and sento against the default.
 4. **Default on 64-bit hosts**, if the numbers hold up.
 
 From step 2 on, the host suites and gc-stress run in both layouts. The 32-bit
 host build stays the stand-in for the Amiga.
-
-## Open decision
-
-The heap header has a 23-bit size field, so an object is at most 8 MB. With
-8-byte slots the longest general vector drops from about 2M to about 1M
-elements. Either accept it or widen the header under `CL_OBJ64` (4 bytes of
-padding follow it in most objects anyway). Decide in step 2.

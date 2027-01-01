@@ -29,6 +29,9 @@ static void setup(void)
     cl_symbol_init();
 }
 
+/* Past the header's size field (8 MB, 2 GB under CL_OBJ64). */
+#define OVERSIZED ((uint32_t)CL_HDR_SIZE_MASK + 1u)
+
 static void teardown(void)
 {
     cl_mem_shutdown();
@@ -41,7 +44,7 @@ TEST(oversized_alloc_signals_storage_error)
     void *p = NULL;
     CL_CATCH(err);
     if (err == CL_ERR_NONE) {
-        p = cl_alloc(TYPE_VECTOR, 12u * 1024 * 1024);
+        p = cl_alloc(TYPE_VECTOR, OVERSIZED);
         CL_UNCATCH();
     } else {
         CL_UNCATCH();
@@ -62,7 +65,7 @@ TEST(oversized_alloc_does_not_advance_bump)
 
     CL_CATCH(err);
     if (err == CL_ERR_NONE) {
-        cl_alloc(TYPE_VECTOR, 12u * 1024 * 1024);
+        cl_alloc(TYPE_VECTOR, OVERSIZED);
         CL_UNCATCH();
     } else {
         CL_UNCATCH();
@@ -89,7 +92,7 @@ TEST(heap_walkable_after_oversized_alloc)
 
     CL_CATCH(err);
     if (err == CL_ERR_NONE) {
-        cl_alloc(TYPE_VECTOR, 12u * 1024 * 1024);
+        cl_alloc(TYPE_VECTOR, OVERSIZED);
         CL_UNCATCH();
     } else {
         CL_UNCATCH();
