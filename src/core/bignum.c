@@ -1067,6 +1067,8 @@ CL_Obj cl_arith_truncate(CL_Obj a, CL_Obj b)
         int32_t va = CL_FIXNUM_VAL(a);
         int32_t vb = CL_FIXNUM_VAL(b);
         if (vb == 0) cl_error(CL_ERR_DIVZERO, "Division by zero");
+        /* The one quotient out of range: CL_FIXNUM_MIN / -1. */
+        if (vb == -1) return cl_arith_negate(a);
         return CL_MAKE_FIXNUM(va / vb);  /* C truncation toward zero */
     }
 

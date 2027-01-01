@@ -430,9 +430,7 @@ static CL_Obj cl_condition_default_report(CL_Obj cond)
         CL_Obj *keys[3];
         int argc;
     };
-    /* Interned first: the lookup can create the keyword (allocating), so
-     * the condition pointer is derived only afterwards. */
-    CL_Obj kw_object = cl_intern_keyword("OBJECT", 6);
+    CL_Obj kw_object = CL_NIL;
     CL_Obj type;
     CL_Obj result = CL_NIL;
     struct default_report table[] = {
@@ -457,9 +455,17 @@ static CL_Obj cl_condition_default_report(CL_Obj cond)
         { &SYM_PRINT_NOT_READABLE, "~S cannot be printed readably",
           { &kw_object, NULL, NULL }, 1 },
     };
-    CL_Condition *c = (CL_Condition *)CL_OBJ_TO_PTR(cond);
+    CL_Condition *c;
     CL_Obj argv[3];
     unsigned ti;
+
+    /* The lookup can create the keyword (allocating): COND, a by-value copy
+     * the caller's root does not cover, has to be rooted across it, and the
+     * condition pointer is derived only afterwards. */
+    CL_GC_PROTECT(cond);
+    kw_object = cl_intern_keyword("OBJECT", 6);
+    CL_GC_UNPROTECT(1);
+    c = (CL_Condition *)CL_OBJ_TO_PTR(cond);
 
     type = c->type_name;
 

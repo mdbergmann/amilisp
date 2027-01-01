@@ -608,6 +608,19 @@ TEST(fixnum_boundary_add)
     ASSERT_STR_EQ(eval_print("(+ most-positive-fixnum 1)"), "1073741824");
 }
 
+/* The one fixnum quotient that is not a fixnum (it wrapped to
+ * MOST-NEGATIVE-FIXNUM until 2027-01). */
+TEST(fixnum_min_divided_by_minus_one)
+{
+    ASSERT_STR_EQ(eval_print("(truncate most-negative-fixnum -1)"), "1073741824");
+    ASSERT_STR_EQ(eval_print("(floor most-negative-fixnum -1)"), "1073741824");
+    ASSERT_STR_EQ(eval_print("(multiple-value-list (round most-negative-fixnum -1))"),
+                  "(1073741824 0)");
+    ASSERT_STR_EQ(eval_print("(/ most-negative-fixnum -1)"), "1073741824");
+    ASSERT_STR_EQ(eval_print("(list (mod most-negative-fixnum -1) (rem most-negative-fixnum -1))"),
+                  "(0 0)");
+}
+
 TEST(fixnum_boundary_sub)
 {
     ASSERT_STR_EQ(eval_print("(- most-negative-fixnum 1)"), "-1073741825");
@@ -1049,6 +1062,7 @@ int main(void)
     RUN(fixnum_constants);
     RUN(fixnum_boundary_add);
     RUN(fixnum_boundary_sub);
+    RUN(fixnum_min_divided_by_minus_one);
 
     /* Subtypep */
     RUN(subtypep_bignum);

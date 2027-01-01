@@ -5595,6 +5595,12 @@ static int compile_expr_step(CL_Compiler *c, CL_Obj *expr_p)
                         _mname, _fp0, cl_vm.fp, _sp0, cl_vm.sp);
                 fflush(stderr);
             }
+            /* The expander allocated, so the locals are stale again.  Compare
+             * against the forwarded form: an expansion that a compaction
+             * slid to the form's OLD offset would pass for "unchanged" and
+             * be compiled as a call to an undefined LET, PROGN, ... */
+            expr = *expr_p;
+            head = cl_car(expr);
             if (expanded != expr) {
                 /* Trampoline into the expansion — outer driver protects expr. */
                 *expr_p = expanded;

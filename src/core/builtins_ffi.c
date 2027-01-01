@@ -1233,8 +1233,8 @@ static CL_Obj cstruct_setter_symbol(CL_Obj acc)
 void cl_ffi_cstruct_register_setfs(CL_Obj entries)
 {
     CL_Obj list = entries, acc = CL_NIL, setter = CL_NIL, kw_struct;
-    kw_struct = cl_intern_keyword("STRUCT", 6);
     CL_GC_PROTECT(list);
+    kw_struct = cl_intern_keyword("STRUCT", 6);   /* may create it */
     CL_GC_PROTECT(acc);
     CL_GC_PROTECT(setter);
     CL_GC_PROTECT(kw_struct);

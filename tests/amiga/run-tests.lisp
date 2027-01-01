@@ -13694,6 +13694,31 @@ y" 1))
   (handler-case (progn (ext:%cpu-store-selftest 0) nil)
     (type-error () t)))
 
+(check "truncate most-negative-fixnum by -1" '(t t)
+  (list (= (truncate most-negative-fixnum -1) (- most-negative-fixnum))
+        (= (floor most-negative-fixnum -1) (- most-negative-fixnum))))
+
+; --- A macro call whose expansion a compaction slides to the address the call
+; had: the compiler took it for "returned unchanged" and compiled (LET ...) as
+; a function call.  Thirteen conses below the call are that distance; the
+; full sweep is in tests/test_gc_stress_regression.sh (a compaction takes over
+; a second here). ---
+(defvar *mvf-below* nil)
+(defmacro moved-form (x)
+  (setq *mvf-below* nil)
+  (let ((expansion `(let ((v ,x)) (list v (* v 2)))))
+    (ext:gc-compact)
+    expansion))
+(defun moved-form-failures ()
+  (let ((bad nil))
+    (do ((n 11 (1+ n))) ((> n 15) bad)
+      (ext:gc-compact)
+      (setq *mvf-below* (make-list n))
+      (let ((got (handler-case (eval (list 'identity (list 'moved-form 5)))
+                   (error (c) (princ-to-string c)))))
+        (unless (equal got '(5 10)) (push (list n got) bad))))))
+(check "macro expansion at the old address of its call" nil (moved-form-failures))
+
 ; --- Language gaps found by loading Coalton (language-gaps.lisp) ---
 ; Its own file because the host script and the GC-stress suite load it too;
 ; it prints a GAP-BAD line for every wrong result.

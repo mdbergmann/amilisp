@@ -503,6 +503,31 @@ check_contains "nested quasiquote let form builds correctly under GC stress" "QQ
 check_contains "quasiquote unquote-splicing builds correctly under GC stress" "QQ5:(0 1 2 3 99)" "$out"
 check_absent   "no unbound/undefined from stale quasiquote cursor"        "Unbound variable\|Undefined" "$out"
 
+# --- Case 12b: a macro expansion landing on the old address of its call -------
+# Bug: compile_expr_step compared the expansion with a copy of the form read
+# before the expander ran.  When the form had moved down by exactly the
+# distance between the two, the expansion passed for "returned unchanged" and
+# (LET ...) was compiled as a function call.  The sweep varies the distance.
+cat > "$WORK/moved_form.lisp" <<'EOF'
+(defvar *below* nil)
+(defmacro moved-form (x)
+  (setq *below* nil)
+  (let ((expansion `(let ((v ,x)) (list v (* v 2)))))
+    (ext:gc-compact)
+    expansion))
+(defun moved-form-failures ()
+  (let ((bad nil))
+    (dotimes (n 80 bad)
+      (ext:gc-compact)
+      (setq *below* (make-list n))
+      (let ((got (handler-case (eval (list 'identity (list 'moved-form 5)))
+                   (error (c) (princ-to-string c)))))
+        (unless (equal got '(5 10)) (push (list n got) bad))))))
+(format t "MOVED-FORM:~s~%" (moved-form-failures))
+EOF
+out=$(run_stress "$WORK/moved_form.lisp")
+check_contains "an expansion at its call's old address is not taken for it" "MOVED-FORM:NIL" "$out"
+
 # --- Case 13: DO* with result forms under GC stress -------------------------
 # Bug: compile_do_star did not GC-protect result_forms.  After the body and
 # step compile_expr loops (which can compact), result_forms held a stale
@@ -6887,6 +6912,62 @@ out=$(run_stress "$WORK/readmac.lisp")
 check_contains "reader macro functions survive compaction" "READMAC-DONE" "$out"
 check_absent   "no wrong reader-macro result" \
     "READMAC-BAD\|BADMARK\|ERROR" "$out"
+
+# --- The standard report of a condition made without one --------------------
+# Bug: cl_condition_default_report interned :OBJECT -- creating it, the first
+# time in a process -- before it rooted its by-value condition, and then read
+# the type name at the condition's old address (a crash).  ERROR asks for the
+# report.  The dropped list below the condition makes it move, by a distance
+# that varies until the new symbol overwrites what is read.
+cat > "$WORK/default_report.lisp" <<'EOF'
+(define-condition dr-cond (error) ((a :initarg :a :reader dr-a)))
+(defun dr-run (n)
+  (let ((k (find-symbol "OBJECT" "KEYWORD")))
+    (when k (unintern k "KEYWORD")))          ; so that the lookup creates it
+  (let* ((below (make-list n))
+         (c (make-condition 'dr-cond :a n)))
+    (handler-case (error (progn (setq below nil) c))
+      (dr-cond (x) (dr-a x)))))
+(format t "DEFAULT-REPORT:~s~%"
+        (loop for n below 24 unless (eql n (dr-run n)) collect n))
+EOF
+out=$(run_stress "$WORK/default_report.lisp")
+check_contains "the default report follows its moved condition" "DEFAULT-REPORT:NIL" "$out"
+check_absent   "no crash in the default report" "FATAL\|BADMARK" "$out"
+
+# --- The compile-time DEFSETF registration of a DEFCSTRUCT installer ----------
+# Bug: cl_ffi_cstruct_register_setfs interned :STRUCT -- creating it, the
+# first time in a process -- before it rooted its by-value entry list, and then
+# walked the list at its old address.  The function is compiled and never
+# called: the runtime installer would register the updaters itself.  The macro
+# drops the list below the entries just before the call is compiled, so the
+# keyword's creation moves them.
+cat > "$WORK/cstruct_setfs.lisp" <<'EOF'
+(defvar *cs-below* nil)
+(defmacro cs-drop () (setq *cs-below* nil) nil)
+(defun cs-run (n)
+  (setq *cs-below* (make-list n))
+  (let* ((acc (intern (format nil "CS-FIELD-~d" n)))
+         (form (list 'lambda '()
+                     '(cs-drop)
+                     (list 'ffi::%define-cstruct-accessors
+                           (list 'quote (list (list acc :u16 0))))))
+         (k (find-symbol "STRUCT" "KEYWORD")))
+    (when k (unintern k "KEYWORD"))           ; so that the lookup creates it
+    (compile nil form)
+    (multiple-value-bind (temps vals stores writer)
+        (get-setf-expansion (list acc 'p))
+      (declare (ignore temps vals stores))
+      (and (consp writer)
+           (symbolp (car writer))
+           (string= (symbol-name (car writer))
+                    (format nil "%SET-CS-FIELD-~d" n))))))
+(format t "CSTRUCT-SETFS:~s~%"
+        (loop for n from 1 to 24 unless (cs-run n) collect n))
+EOF
+out=$(run_stress "$WORK/cstruct_setfs.lisp")
+check_contains "DEFCSTRUCT setters are registered from a moved entry list" "CSTRUCT-SETFS:NIL" "$out"
+check_absent   "no crash registering DEFCSTRUCT setters" "FATAL\|BADMARK" "$out"
 
 # --- The language-gap cases (tests/amiga/language-gaps.lisp) ---
 # Symbol printing, &AUX and block exits in the compiler, SUBTYPEP on bignum
