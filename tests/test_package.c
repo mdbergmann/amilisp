@@ -929,6 +929,48 @@ TEST(eval_shadowing_import_inherited)
                   "(:INTERNAL T 1)");
 }
 
+/* CLHS SHADOW: the symbol goes on the shadowing-symbols list whether it was
+ * created or was already present; an inherited one does not count.  SHADOW
+ * never touched the list. */
+TEST(eval_shadow_records_shadowing_symbol)
+{
+#define SHADOWS(p) "(mapcar 'symbol-name (package-shadowing-symbols \"" p "\"))"
+    eval_print("(defpackage \"SH-A\" (:use) (:export \"X\"))");
+    eval_print("(defpackage \"SH-B\" (:use \"SH-A\") (:intern \"P\"))");
+    eval_print("(defvar *sh-p* (find-symbol \"P\" \"SH-B\"))");
+    ASSERT_STR_EQ(eval_print("(shadow '(\"X\" #:p #\\N) \"SH-B\")"), "T");
+    ASSERT_STR_EQ(eval_print(SHADOWS("SH-B")), "(\"N\" \"P\" \"X\")");
+    /* created beside the inherited one; the present one kept */
+    ASSERT_STR_EQ(eval_print("(list " RX_STATUS("X", "SH-B")
+                             " (eq (find-symbol \"X\" \"SH-B\") (find-symbol \"X\" \"SH-A\"))"
+                             " (eq (find-symbol \"P\" \"SH-B\") *sh-p*)"
+                             " (every (lambda (s) (eq s (find-symbol (symbol-name s) \"SH-B\")))"
+                             "        (package-shadowing-symbols \"SH-B\")))"),
+                  "(:INTERNAL NIL T T)");
+    /* again: no second entry and no new symbol */
+    eval_print("(shadow '(\"P\" \"X\") \"SH-B\")");
+    eval_print("(shadow nil \"SH-B\")");
+    ASSERT_STR_EQ(eval_print("(list " SHADOWS("SH-B") " (eq (find-symbol \"P\" \"SH-B\") *sh-p*))"),
+                  "((\"N\" \"P\" \"X\") T)");
+    /* gone again with UNINTERN; replaced by SHADOWING-IMPORT */
+    eval_print("(unintern *sh-p* \"SH-B\")");
+    eval_print("(shadowing-import (find-symbol \"X\" \"SH-A\") \"SH-B\")");
+    ASSERT_STR_EQ(eval_print("(list " SHADOWS("SH-B")
+                             " (and (member (find-symbol \"X\" \"SH-A\") (package-shadowing-symbols \"SH-B\")) t))"),
+                  "((\"X\" \"N\") T)");
+    /* DEFPACKAGE :SHADOW; an exported symbol stays exported; a name that
+     * does not fit the C buffer */
+    eval_print("(defpackage \"SH-C\" (:use \"SH-A\") (:shadow \"X\") (:export \"X\"))");
+    ASSERT_STR_EQ(eval_print("(list " SHADOWS("SH-C") " " RX_STATUS("X", "SH-C") ")"),
+                  "((\"X\") :EXTERNAL)");
+    ASSERT_STR_EQ(eval_print("(let ((n (make-string 300 :initial-element #\\L)))"
+                             " (shadow n \"SH-C\") (shadow n \"SH-C\")"
+                             " (list (length (package-shadowing-symbols \"SH-C\"))"
+                             "       (string= n (symbol-name (car (package-shadowing-symbols \"SH-C\"))))))"),
+                  "(2 T)");
+#undef SHADOWS
+}
+
 TEST(eval_package_use_conflicts)
 {
 #define UC(rest) "(sort (mapcar 'symbol-name (%package-use-conflicts " rest ")) 'string<)"
@@ -1317,6 +1359,7 @@ int main(void)
     RUN(eval_reexport_many);
     RUN(eval_unintern_drops_export_and_shadowing);
     RUN(eval_shadowing_import_inherited);
+    RUN(eval_shadow_records_shadowing_symbol);
     RUN(eval_package_use_conflicts);
 
     /* do-symbols / do-external-symbols */

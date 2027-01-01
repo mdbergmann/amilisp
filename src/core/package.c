@@ -784,10 +784,21 @@ int cl_package_unintern_symbol(CL_Obj sym, CL_Obj package)
     return removed;
 }
 
+/* Put SYM on PKG's shadowing list through the pre-consed SCELL (whose car is
+ * SYM) unless it is there already.  Write lock held; no allocation. */
+static void shadowing_list_add_nolock(CL_Package *pkg, CL_Obj sym, CL_Obj scell)
+{
+    CL_Obj sl;
+    for (sl = pkg->shadowing_symbols; !CL_NULL_P(sl); sl = cl_cdr(sl))
+        if (cl_car(sl) == sym) return;
+    ((CL_Cons *)CL_OBJ_TO_PTR(scell))->cdr = pkg->shadowing_symbols;
+    pkg->shadowing_symbols = scell;
+}
+
 void cl_package_shadowing_import_cells(CL_Obj sym, CL_Obj package,
                                        CL_Obj cell, CL_Obj scell)
 {
-    CL_Obj existing, sl;
+    CL_Obj existing;
     CL_Package *pkg;
     CL_Symbol *s;
     CL_String *sname;
@@ -809,12 +820,7 @@ void cl_package_shadowing_import_cells(CL_Obj sym, CL_Obj package,
         pkg->sym_count++;
     }
 
-    for (sl = pkg->shadowing_symbols; !CL_NULL_P(sl); sl = cl_cdr(sl))
-        if (cl_car(sl) == sym) break;
-    if (CL_NULL_P(sl)) {
-        ((CL_Cons *)CL_OBJ_TO_PTR(scell))->cdr = pkg->shadowing_symbols;
-        pkg->shadowing_symbols = scell;
-    }
+    shadowing_list_add_nolock(pkg, sym, scell);
     pkg_unlock();
 }
 
@@ -855,12 +861,15 @@ void cl_import_symbol(CL_Obj sym, CL_Obj package)
                  "IMPORT conflict: symbol already present in package");
 }
 
+/* CLHS SHADOW: make a symbol of that name present in PACKAGE unless one is,
+ * and put it on the shadowing-symbols list in either case. */
 void cl_shadow_symbol(const char *name, uint32_t len, CL_Obj package)
 {
-    CL_Obj existing;
+    CL_Obj sym = CL_UNBOUND, cell = CL_NIL, scell = CL_NIL;
     char namebuf[256];
     char *heapname = NULL;
     uint32_t h;
+    int name_idx = 0, def_idx = -1, want_setter = 0, lazy = 0;
 
     /* NAME may point INTO the moving heap (a Lisp string's data); the
      * allocations below can relocate it, and the re-check under the lock
@@ -871,66 +880,63 @@ void cl_shadow_symbol(const char *name, uint32_t len, CL_Obj package)
         name = namebuf;
     } else {
         heapname = (char *)platform_alloc(len);
-        if (heapname) {
-            memcpy(heapname, name, len);
-            name = heapname;
-        }
+        if (!heapname)
+            cl_error(CL_ERR_STORAGE, "SHADOW: out of memory for name");
+        memcpy(heapname, name, len);
+        name = heapname;
     }
     h = cl_hash_string(name, len);
 
-    /* Fast path: already directly present — or present in the package's
-     * binding table, which CLHS-wise is the same thing ("a symbol with
-     * that name is already present: no new symbol is created"): build it. */
-    {
-        int name_idx = 0, def_idx = -1, want_setter = 0, lazy = 0;
+    CL_GC_PROTECT(package);
+    CL_GC_PROTECT(sym);
+    CL_GC_PROTECT(cell);
+    CL_GC_PROTECT(scell);
+
+    /* A name in the package's binding table counts as present: build it. */
+    pkg_lock_read();
+    sym = find_own_symbol(name, len, package);
+    if (sym == CL_UNBOUND &&
+        !CL_NULL_P(((CL_Package *)CL_OBJ_TO_PTR(package))->bindings))
+        lazy = cl_bindtab_probe_nolock(package, name, len, 1,
+                                       &name_idx, &def_idx, &want_setter);
+    pkg_unlock();
+    if (lazy)
+        (void)cl_bindtab_materialize(package, name, len, name_idx, def_idx,
+                                     want_setter, 0);
+
+    /* Allocate OUTSIDE the lock (allocating under cl_package_rwlock risks an
+     * STW-vs-rwlock deadlock — see package_link_symbol_cell), then link with
+     * plain stores inside it.  When a concurrent INTERN or UNINTERN changed
+     * which symbol is present meanwhile, go round again with that one. */
+    for (;;) {
+        CL_Obj present;
+        int fresh, done;
+
         pkg_lock_read();
-        existing = find_own_symbol(name, len, package);
-        if (existing == CL_UNBOUND &&
-            !CL_NULL_P(((CL_Package *)CL_OBJ_TO_PTR(package))->bindings))
-            lazy = cl_bindtab_probe_nolock(package, name, len, 1,
-                                           &name_idx, &def_idx, &want_setter);
+        sym = find_own_symbol(name, len, package);
         pkg_unlock();
-        if (existing != CL_UNBOUND) {
-            if (heapname) platform_free(heapname);
-            return;
+        fresh = (sym == CL_UNBOUND);
+        if (fresh) {
+            sym = cl_make_string(name, len);
+            sym = cl_make_symbol(sym);
+            ((CL_Symbol *)CL_OBJ_TO_PTR(sym))->hash = h;
+            cell = cl_cons(sym, CL_NIL);
         }
-        if (lazy) {
-            (void)cl_bindtab_materialize(package, name, len, name_idx, def_idx,
-                                         want_setter, 0);
-            if (heapname) platform_free(heapname);
-            return;
-        }
-    }
-
-    /* Create the symbol AND its bucket cell OUTSIDE the lock (allocating
-     * under cl_package_rwlock risks an STW-vs-rwlock deadlock — see
-     * package_link_symbol_cell), then re-check + link with plain stores
-     * inside it (mirrors the cl_intern_in slow path). */
-    {
-        CL_Obj name_str;
-        CL_Obj sym;
-        CL_Obj cell;
-        CL_Symbol *s;
-
-        CL_GC_PROTECT(package);
-        name_str = cl_make_string(name, len);
-        CL_GC_PROTECT(name_str);
-        sym = cl_make_symbol(name_str);
-        CL_GC_PROTECT(sym);
-        cell = cl_cons(sym, CL_NIL);
-        CL_GC_UNPROTECT(3);
-
-        s = (CL_Symbol *)CL_OBJ_TO_PTR(sym);
-        s->hash = h;
+        scell = cl_cons(sym, CL_NIL);
 
         pkg_lock_write();
-        existing = find_own_symbol(name, len, package);
-        if (existing == CL_UNBOUND)
-            cl_package_add_symbol_cell(package, sym, cell);
-        /* else: raced with a concurrent intern/shadow — theirs wins,
-         * our fresh symbol and cell become garbage. */
+        present = find_own_symbol(name, len, package);
+        done = (present == (fresh ? CL_UNBOUND : sym));
+        if (done) {
+            if (fresh)
+                cl_package_add_symbol_cell(package, sym, cell);
+            shadowing_list_add_nolock((CL_Package *)CL_OBJ_TO_PTR(package),
+                                      sym, scell);
+        }
         pkg_unlock();
+        if (done) break;
     }
+    CL_GC_UNPROTECT(4);
     if (heapname) platform_free(heapname);
 }
 

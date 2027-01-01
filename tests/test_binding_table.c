@@ -522,6 +522,19 @@ TEST(unexport_and_shadowing_import_on_lazy_package_flip_first)
                   "(NIL T T)");
 }
 
+/* A name of the table counts as present: SHADOW builds that symbol and
+ * records it, and the package stays lazy.  (The fixture shadows OPEN.) */
+TEST(shadow_on_lazy_package_records_table_symbol)
+{
+    define_fixture("BTT-K3");
+    eval_print("(shadow '(\"FOO\" \"OTHER\") \"BTT-K3\")");
+    ASSERT_STR_EQ(eval_print("(list (not (null (amilisp::%binding-table-info \"BTT-K3\")))"
+                             " (mapcar 'symbol-name (package-shadowing-symbols \"BTT-K3\"))"
+                             " (eq (find-symbol \"FOO\" \"BTT-K3\") (second (package-shadowing-symbols \"BTT-K3\")))"
+                             " (fboundp (find-symbol \"FOO\" \"BTT-K3\")))"),
+                  "(T (\"OTHER\" \"FOO\" \"OPEN\") T T)");
+}
+
 TEST(materialised_symbols_survive_compaction)
 {
     CL_Obj sym, before;
@@ -751,6 +764,7 @@ int main(void)
     RUN(reload_overwrites_present_definitions);
     RUN(export_import_on_lazy_package_flip_first);
     RUN(unexport_and_shadowing_import_on_lazy_package_flip_first);
+    RUN(shadow_on_lazy_package_records_table_symbol);
     RUN(materialised_symbols_survive_compaction);
     RUN(shed_closes_the_package_at_the_names_already_referenced);
     RUN(shed_all_reclaims_the_blobs);

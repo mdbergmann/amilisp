@@ -131,7 +131,8 @@ int cl_symbol_external_p(CL_Obj sym, CL_Obj package);
 /* Import symbol into package */
 void cl_import_symbol(CL_Obj sym, CL_Obj package);
 
-/* Shadow: create internal symbol that shadows inherited one */
+/* CLHS SHADOW: a symbol NAME present in PACKAGE (created as an internal one if
+ * there is none) that is on its shadowing-symbols list */
 void cl_shadow_symbol(const char *name, uint32_t len, CL_Obj package);
 
 /* Use/unuse package */

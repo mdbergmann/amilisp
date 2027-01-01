@@ -45,6 +45,24 @@
 (gap "NIL where CL is not used" "COMMON-LISP:NIL"
      (let ((*package* (find-package :gap-nocl))) (prin1-to-string nil)))
 
+;;; --- SHADOW (CLHS: the symbol is added to the shadowing-symbols list) ---
+
+(defpackage :gap-s1 (:use) (:export #:x #:y))
+(defpackage :gap-s2 (:use :gap-s1) (:shadow #:x) (:intern #:p))
+(flet ((names (p) (sort (mapcar #'symbol-name (package-shadowing-symbols p)) #'string<)))
+  (gap "DEFPACKAGE :SHADOW" '(("X") :internal nil)
+       (list (names :gap-s2) (nth-value 1 (find-symbol "X" :gap-s2))
+             (eq (find-symbol "X" :gap-s2) (find-symbol "X" :gap-s1))))
+  (let ((p (find-symbol "P" :gap-s2)))
+    (shadow '("P" "NEW" "X" "NIL") :gap-s2)
+    (shadow "P" :gap-s2)
+    (gap "SHADOW records present and new symbols once" '(("NEW" "NIL" "P" "X") t t)
+         (list (names :gap-s2) (eq p (find-symbol "P" :gap-s2))
+               (every (lambda (s) (eq s (find-symbol (symbol-name s) :gap-s2)))
+                      (package-shadowing-symbols :gap-s2))))
+    (unintern p :gap-s2)
+    (gap "UNINTERN takes it off the list" '("NEW" "NIL" "X") (names :gap-s2))))
+
 ;;; --- NIL as an ordinary symbol of a package ---
 
 (defpackage :gap-n1 (:use) (:import-from :cl #:nil #:t) (:export #:nil))
