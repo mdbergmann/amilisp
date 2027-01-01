@@ -784,7 +784,7 @@ static CL_Obj bi_struct_ref(CL_Obj *args, int n)
         cl_error(CL_ERR_GENERAL, "%%STRUCT-REF: struct 0x%08x out of arena", (unsigned)obj);
     }
 
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
 
     /* Validate n_slots field is sane */
@@ -827,7 +827,7 @@ static CL_Obj bi_struct_set(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "%%STRUCT-SET: index must be a fixnum");
 
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     st = (CL_Struct *)CL_OBJ_TO_PTR(obj);
 
     if (idx < 0 || (uint32_t)idx >= st->n_slots)
@@ -1428,7 +1428,7 @@ CL_Obj cl_gf_reader_ic_probe(CL_Obj gfobj, CL_Obj obj)
         if (!CL_FIXNUM_P(e->cdr))
             return CL_UNBOUND; /* not a reader entry */
         if (e->car == st->type_desc) {
-            idx = (int32_t)CL_FIXNUM_VAL(e->cdr);
+            idx = (int32_t)CL_FIXNUM_INT32(e->cdr);
             if (idx < 0 || (uint32_t)idx >= st->n_slots)
                 return CL_UNBOUND;
             v = st->slots[idx];
@@ -1490,7 +1490,7 @@ CL_Obj cl_gf_writer_ic_probe(CL_Obj gfobj, CL_Obj val, CL_Obj obj)
         e = (CL_Cons *)CL_OBJ_TO_PTR(entry);
         if (!CL_FIXNUM_P(e->cdr))
             return CL_UNBOUND; /* not an accessor entry */
-        idx = (int32_t)CL_FIXNUM_VAL(e->cdr);
+        idx = (int32_t)CL_FIXNUM_INT32(e->cdr);
         if (idx >= 0)
             return CL_UNBOUND; /* reader IC, not a writer's */
         if (e->car == st->type_desc) {
@@ -1544,7 +1544,7 @@ static CL_Obj bi_struct_change_class(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "%%STRUCT-CHANGE-CLASS: slot count must be a fixnum");
 
     st = (CL_Struct *)CL_OBJ_TO_PTR(args[0]);
-    new_n_slots = (uint32_t)CL_FIXNUM_VAL(args[2]);
+    new_n_slots = (uint32_t)CL_FIXNUM_INT32(args[2]);
 
     /* Check if current allocation can hold the new slot count */
     alloc_size = CL_HDR_SIZE(st);

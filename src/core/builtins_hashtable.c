@@ -687,8 +687,8 @@ static CL_Obj bi_make_hash_table(CL_Obj *args, int n)
             if (CL_FIXNUM_VAL(args[i + 1]) < 0)
                 cl_error(CL_ERR_TYPE,
                          "MAKE-HASH-TABLE: :size must be non-negative (got %d)",
-                         (int)CL_FIXNUM_VAL(args[i + 1]));
-            requested = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
+                         (int)CL_FIXNUM_INT32(args[i + 1]));
+            requested = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
             if (requested < 1) requested = 1;
             /* Cap :size so the ceil(size/0.75) computation below and the
              * bucket allocation cannot overflow uint32_t.  A huge :size

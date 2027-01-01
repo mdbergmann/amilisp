@@ -556,8 +556,8 @@ static CL_Obj bi_dbind_too_many(CL_Obj *args, int n)
 CL_Obj cl_local_arity_error_sym = CL_NIL;
 static CL_Obj bi_local_arity_error(CL_Obj *args, int n)
 {
-    int expected = CL_FIXNUM_P(args[1]) ? (int)CL_FIXNUM_VAL(args[1]) : 0;
-    int got      = CL_FIXNUM_P(args[2]) ? (int)CL_FIXNUM_VAL(args[2]) : 0;
+    int expected = CL_FIXNUM_P(args[1]) ? (int)CL_FIXNUM_INT32(args[1]) : 0;
+    int got      = CL_FIXNUM_P(args[2]) ? (int)CL_FIXNUM_INT32(args[2]) : 0;
     CL_UNUSED(n);
     cl_error(CL_ERR_ARGS, "Too %s arguments to %s: expected %d, got %d",
              got < expected ? "few" : "many",
@@ -1576,7 +1576,7 @@ static CL_Obj bi_jit_set_hot_threshold(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) < 0 ||
         CL_FIXNUM_VAL(args[0]) > CL_JIT_HOT_MAX)
         cl_signal_type_error(args[0], "(INTEGER 0 126)", "%JIT-SET-HOT-THRESHOLD");
-    cl_jit_set_hot_threshold((int)CL_FIXNUM_VAL(args[0]));
+    cl_jit_set_hot_threshold((int)CL_FIXNUM_INT32(args[0]));
     return CL_MAKE_FIXNUM(prev);
 }
 
@@ -1981,7 +1981,7 @@ static CL_Obj bi_backtrace(CL_Obj *args, int n)
 {
     int max = 0;  /* 0 = all frames */
     if (n >= 1 && CL_FIXNUM_P(args[0]))
-        max = CL_FIXNUM_VAL(args[0]);
+        max = CL_FIXNUM_INT32(args[0]);
     return cl_vm_backtrace_list(max);
 }
 
@@ -1990,14 +1990,14 @@ static CL_Obj bi_frame_locals(CL_Obj *args, int n)
     (void)n;
     if (!CL_FIXNUM_P(args[0]))
         return cl_intern_in("NOT-AVAILABLE", 13, cl_package_keyword);
-    return cl_vm_frame_locals(CL_FIXNUM_VAL(args[0]));
+    return cl_vm_frame_locals(CL_FIXNUM_INT32(args[0]));
 }
 
 static CL_Obj bi_quit(CL_Obj *args, int n)
 {
     int code = 0;
     if (n > 0 && CL_FIXNUM_P(args[0]))
-        code = CL_FIXNUM_VAL(args[0]);
+        code = CL_FIXNUM_INT32(args[0]);
     cl_exit_code = code;
     cl_error(CL_ERR_EXIT, "");
     return CL_NIL; /* unreachable */

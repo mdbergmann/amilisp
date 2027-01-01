@@ -129,7 +129,18 @@ extern const char cl_version_build[];   /* see CL_VERSION_STRING_BUILD */
 #  define CL_JMPBUF_GUARD_RESERVED_BYTES 0
 #endif
 
+/* The object word (specs/obj64.md).  CL_Obj is the tagged value, CL_Fix the
+ * signed C type that holds any fixnum: read CL_FIXNUM_VAL into a CL_Fix, and
+ * range-check before narrowing to int32_t/uint32_t.  A heap reference is a
+ * 32-bit arena offset in both layouts.  CL_OBJ64 is for 64-bit hosts only;
+ * without it CL_Fix is int32_t and costs the 68020 nothing. */
+#ifdef CL_OBJ64
+typedef uint64_t CL_Obj;
+typedef int64_t  CL_Fix;
+#else
 typedef uint32_t CL_Obj;
+typedef int32_t  CL_Fix;
+#endif
 
 /* Arena base pointer — needed for offset↔pointer conversion */
 extern uint8_t *cl_arena_base;
@@ -143,14 +154,32 @@ extern CL_Obj CL_T;  /* Pre-allocated symbol, set during init */
 #define CL_TAG_CHAR     0x0A
 #define CL_TAG_MASK_LO2 0x03
 
-/* --- Fixnum (31-bit signed integer, tag bit 0) --- */
+/* --- Fixnum (31-bit signed integer, 63-bit under CL_OBJ64; tag bit 0) --- */
 
 #define CL_FIXNUM_P(obj)    ((obj) & CL_TAG_FIXNUM)
-#define CL_MAKE_FIXNUM(n)   ((CL_Obj)(((uint32_t)(int32_t)(n) << 1) | CL_TAG_FIXNUM))
-#define CL_FIXNUM_VAL(obj)  ((int32_t)(obj) >> 1)
+#define CL_MAKE_FIXNUM(n)   ((CL_Obj)(((CL_Obj)(CL_Fix)(n) << 1) | CL_TAG_FIXNUM))
+#define CL_FIXNUM_VAL(obj)  ((CL_Fix)(obj) >> 1)
 
+/* A fixnum read as an index, count, size or small code: saturates to the
+ * int32_t range, so the range check that follows still rejects a value the
+ * 32-bit variable could not hold.  The plain value in the 32-bit layout. */
+#ifdef CL_OBJ64
+static inline int32_t cl_fix_saturate32(CL_Fix v)
+{
+    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
+}
+#define CL_FIXNUM_INT32(obj)  cl_fix_saturate32(CL_FIXNUM_VAL(obj))
+#else
+#define CL_FIXNUM_INT32(obj)  CL_FIXNUM_VAL(obj)
+#endif
+
+#ifdef CL_OBJ64
+#define CL_FIXNUM_MAX  ((CL_Fix)INT64_C(0x3FFFFFFFFFFFFFFF))
+#define CL_FIXNUM_MIN  (-CL_FIXNUM_MAX - 1)
+#else
 #define CL_FIXNUM_MAX  ((int32_t)0x3FFFFFFF)   /*  1073741823 */
 #define CL_FIXNUM_MIN  ((int32_t)0xC0000000)   /* -1073741824 */
+#endif
 
 /* --- Character (24-bit value, tag byte 0x0A) --- */
 

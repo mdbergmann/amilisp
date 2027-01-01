@@ -23,7 +23,7 @@
 int32_t cl_extract_count_or_clamp(CL_Obj n_arg, const char *fn_name)
 {
     if (CL_FIXNUM_P(n_arg)) {
-        int32_t v = CL_FIXNUM_VAL(n_arg);
+        int32_t v = CL_FIXNUM_INT32(n_arg);
         if (v < 0)
             cl_signal_type_error(n_arg, "UNSIGNED-BYTE", fn_name);
         return v;
@@ -1108,7 +1108,7 @@ static CL_Obj bi_make_list(CL_Obj *args, int n)
 
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) < 0)
         cl_signal_type_error(args[0], "UNSIGNED-BYTE", "MAKE-LIST");
-    count = CL_FIXNUM_VAL(args[0]);
+    count = CL_FIXNUM_INT32(args[0]);
 
     /* Detect odd count first (e.g. trailing :initial-element with no value). */
     if (n > 1 && ((n - 1) & 1))

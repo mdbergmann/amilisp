@@ -3130,8 +3130,8 @@ static CL_Obj bi_boot_trace_clos(CL_Obj *args, int n)
     args[2] = cl_string_to_bytes(args[2]);
     if (!CL_STRING_P(args[2])) return CL_NIL;
     {
-        int32_t elapsed = (int32_t)CL_FIXNUM_VAL(args[0]);
-        int32_t delta   = (int32_t)CL_FIXNUM_VAL(args[1]);
+        int32_t elapsed = (int32_t)CL_FIXNUM_INT32(args[0]);
+        int32_t delta   = (int32_t)CL_FIXNUM_INT32(args[1]);
         uint32_t plen   = cl_string_length(args[2]);
         const char *pdata = cl_string_base_data(args[2]);
         char phase_buf[80];
@@ -3471,7 +3471,7 @@ static CL_Obj bi_ext_heap_census(CL_Obj *args, int n)
             cl_error(CL_ERR_TYPE, "%%HEAP-CENSUS: TOP must be a positive fixnum, got %s",
                      cl_obj_brief(args[0], ob, (int)sizeof(ob)));
         }
-        top = (int)CL_FIXNUM_VAL(args[0]);
+        top = (int)CL_FIXNUM_INT32(args[0]);
     }
     rep = cl_gc_heap_census(top);
     if (!rep)
@@ -3496,7 +3496,7 @@ static CL_Obj bi_ext_cpu_store_selftest(CL_Obj *args, int n)
             cl_error(CL_ERR_TYPE, "%%CPU-STORE-SELFTEST: ROUNDS must be a positive fixnum, got %s",
                      cl_obj_brief(args[0], ob, (int)sizeof(ob)));
         }
-        rounds = (uint32_t)CL_FIXNUM_VAL(args[0]);
+        rounds = (uint32_t)CL_FIXNUM_INT32(args[0]);
     }
     return CL_MAKE_FIXNUM(platform_cpu_store_selftest(rounds) & CL_FIXNUM_MAX);
 }
@@ -3627,7 +3627,7 @@ static CL_Obj bi_sleep(CL_Obj *args, int n)
     uint32_t remaining;
     CL_UNUSED(n);
     if (CL_FIXNUM_P(args[0])) {
-        int32_t sec = CL_FIXNUM_VAL(args[0]);
+        int32_t sec = CL_FIXNUM_INT32(args[0]);
         if (sec < 0)
             cl_error(CL_ERR_TYPE, "SLEEP: argument must be non-negative");
         ms = (uint32_t)sec * 1000;
@@ -3774,7 +3774,7 @@ static CL_Obj bi_pprint_indent(CL_Obj *args, int n)
 
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "PPRINT-INDENT: n must be an integer");
-    delta = CL_FIXNUM_VAL(args[1]);
+    delta = CL_FIXNUM_INT32(args[1]);
 
     if (rel == KW_CURRENT) {
         cl_pp_set_indent(cl_pp_get_column() + delta);
@@ -3817,7 +3817,7 @@ static CL_Obj bi_set_pprint_dispatch(CL_Obj *args, int n)
     CL_Obj table, cur, entry, new_entry;
 
     if (n >= 3 && CL_FIXNUM_P(args[2]))
-        priority = CL_FIXNUM_VAL(args[2]);
+        priority = CL_FIXNUM_INT32(args[2]);
 
     /* Get the dispatch table (or use the 4th arg if provided) */
     sym = (CL_Symbol *)CL_OBJ_TO_PTR(SYM_PRINT_PPRINT_DISPATCH);
@@ -3907,7 +3907,7 @@ static CL_Obj bi_pprint_dispatch(CL_Obj *args, int n)
 
         entry = cl_car(cur);
         prio_fn = cl_cdr(entry);
-        prio = CL_FIXNUM_P(cl_car(prio_fn)) ? CL_FIXNUM_VAL(cl_car(prio_fn)) : 0;
+        prio = CL_FIXNUM_P(cl_car(prio_fn)) ? CL_FIXNUM_INT32(cl_car(prio_fn)) : 0;
 
         matches = cl_typep(args[0], cl_car(entry));
 
@@ -4422,12 +4422,12 @@ static CL_Obj bi_unpack_byterun1(CL_Obj *args, int n)
 
     src = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
     dst = (CL_ByteVector *)CL_OBJ_TO_PTR(args[3]);
-    dst_len = CL_FIXNUM_VAL(args[4]);
-    if (n >= 6) dst_start = CL_FIXNUM_VAL(args[5]);
+    dst_len = CL_FIXNUM_INT32(args[4]);
+    if (n >= 6) dst_start = CL_FIXNUM_INT32(args[5]);
 
     {
-        int32_t p = CL_FIXNUM_VAL(args[1]);
-        int32_t e = CL_FIXNUM_VAL(args[2]);
+        int32_t p = CL_FIXNUM_INT32(args[1]);
+        int32_t e = CL_FIXNUM_INT32(args[2]);
         int32_t slen = (int32_t)cl_bytevec_active_length(src);
         int32_t dlen = (int32_t)cl_bytevec_active_length(dst);
         if (p < 0 || e > slen || p > e)
@@ -4529,12 +4529,12 @@ static CL_Obj bi_copy_rows(CL_Obj *args, int n)
 
     dst = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
     src = (CL_ByteVector *)CL_OBJ_TO_PTR(args[1]);
-    count      = CL_FIXNUM_VAL(args[2]);
-    chunk      = CL_FIXNUM_VAL(args[3]);
-    dst_start  = CL_FIXNUM_VAL(args[4]);
-    dst_stride = CL_FIXNUM_VAL(args[5]);
-    src_start  = CL_FIXNUM_VAL(args[6]);
-    src_stride = CL_FIXNUM_VAL(args[7]);
+    count      = CL_FIXNUM_INT32(args[2]);
+    chunk      = CL_FIXNUM_INT32(args[3]);
+    dst_start  = CL_FIXNUM_INT32(args[4]);
+    dst_stride = CL_FIXNUM_INT32(args[5]);
+    src_start  = CL_FIXNUM_INT32(args[6]);
+    src_stride = CL_FIXNUM_INT32(args[7]);
     dlen = (int32_t)cl_bytevec_active_length(dst);
     slen = (int32_t)cl_bytevec_active_length(src);
 
@@ -4693,7 +4693,7 @@ static CL_Obj bi_open_tcp_stream(CL_Obj *args, int n)
         connect_ms = (secs * 1000.0 >= (double)INT_MAX) ? INT_MAX : (int)(secs * 1000.0 + 0.5);
     }
     host_str = (CL_String *)CL_OBJ_TO_PTR(host_obj);
-    port = CL_FIXNUM_VAL(port_obj);
+    port = CL_FIXNUM_INT32(port_obj);
     if (port < 1 || port > 65535)
         cl_error(CL_ERR_GENERAL, "EXT:OPEN-TCP-STREAM: port must be 1-65535");
     /* Copy the hostname out of the arena: cl_make_socket_stream allocates
@@ -4734,7 +4734,7 @@ static CL_Obj bi_socket_listen(CL_Obj *args, int n)
     const char *addr = NULL;
     if (!CL_FIXNUM_P(port_obj))
         cl_error(CL_ERR_TYPE, "EXT:SOCKET-LISTEN: port must be an integer");
-    port = CL_FIXNUM_VAL(port_obj);
+    port = CL_FIXNUM_INT32(port_obj);
     if (port < 0 || port > 65535)
         cl_error(CL_ERR_GENERAL, "EXT:SOCKET-LISTEN: port must be 0-65535");
     if (n >= 2 && CL_STRING_P(args[1] = cl_string_to_bytes(args[1]))) {
@@ -4877,7 +4877,7 @@ static CL_Obj bi_open_udp_stream(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "EXT:OPEN-UDP-STREAM: port must be an integer");
     host_str = (CL_String *)CL_OBJ_TO_PTR(args[0]);
-    port = CL_FIXNUM_VAL(args[1]);
+    port = CL_FIXNUM_INT32(args[1]);
     if (port < 1 || port > 65535)
         cl_error(CL_ERR_GENERAL, "EXT:OPEN-UDP-STREAM: port must be 1-65535");
     /* Copy the hostname off the arena — cl_make_udp_socket_stream allocates
@@ -4918,11 +4918,11 @@ static CL_Obj bi_udp_stream_send(CL_Obj *args, int n)
         if (!CL_FIXNUM_P(args[2]) || CL_FIXNUM_VAL(args[2]) < 0)
             cl_error(CL_ERR_TYPE,
                      "EXT:UDP-STREAM-SEND: length must be a non-negative integer");
-        if ((uint32_t)CL_FIXNUM_VAL(args[2]) > cap)
+        if ((uint32_t)CL_FIXNUM_INT32(args[2]) > cap)
             cl_error(CL_ERR_GENERAL,
                      "EXT:UDP-STREAM-SEND: length %ld exceeds buffer size %u",
                      (long)CL_FIXNUM_VAL(args[2]), (unsigned)cap);
-        len = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        len = (uint32_t)CL_FIXNUM_INT32(args[2]);
     }
     if (len > 65507)
         cl_error(CL_ERR_GENERAL,
@@ -4983,8 +4983,8 @@ static CL_Obj bi_udp_stream_receive(CL_Obj *args, int n)
         if (!CL_FIXNUM_P(args[2]) || CL_FIXNUM_VAL(args[2]) < 0)
             cl_error(CL_ERR_TYPE,
                      "EXT:UDP-STREAM-RECEIVE: max-length must be a non-negative integer");
-        if ((uint32_t)CL_FIXNUM_VAL(args[2]) < maxlen)
-            maxlen = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        if ((uint32_t)CL_FIXNUM_INT32(args[2]) < maxlen)
+            maxlen = (uint32_t)CL_FIXNUM_INT32(args[2]);
     }
     buf = (maxlen <= UDP_STACK_BUF) ? sbuf : (uint8_t *)malloc(maxlen ? maxlen : 1);
     if (!buf)
@@ -5067,7 +5067,7 @@ static int port_arg(CL_Obj obj, const char *who, int allow_zero)
         cl_error(CL_ERR_TYPE, "%s: port must be an integer", who);
     if (CL_FIXNUM_VAL(obj) < (allow_zero ? 0 : 1) || CL_FIXNUM_VAL(obj) > 65535)
         cl_error(CL_ERR_GENERAL, "%s: port must be %s-65535", who, allow_zero ? "0" : "1");
-    return (int)CL_FIXNUM_VAL(obj);
+    return (int)CL_FIXNUM_INT32(obj);
 }
 
 /* (ext:ipv6-supported-p) => generalized boolean
@@ -5137,10 +5137,10 @@ static uint8_t *udp_marshal_payload(CL_Obj *args, int n, int len_index,
     if (n > len_index && !CL_NULL_P(args[len_index])) {
         if (!CL_FIXNUM_P(args[len_index]) || CL_FIXNUM_VAL(args[len_index]) < 0)
             cl_error(CL_ERR_TYPE, "%s: length must be a non-negative integer", who);
-        if ((uint32_t)CL_FIXNUM_VAL(args[len_index]) > cap)
+        if ((uint32_t)CL_FIXNUM_INT32(args[len_index]) > cap)
             cl_error(CL_ERR_GENERAL, "%s: length %ld exceeds buffer size %u", who,
                      (long)CL_FIXNUM_VAL(args[len_index]), (unsigned)cap);
-        len = (uint32_t)CL_FIXNUM_VAL(args[len_index]);
+        len = (uint32_t)CL_FIXNUM_INT32(args[len_index]);
     }
     if (len > 65507)
         cl_error(CL_ERR_GENERAL, "%s: %u octets exceed the maximum UDP datagram "
@@ -5220,8 +5220,8 @@ static CL_Obj bi_udp_receive_from(CL_Obj *args, int n)
     if (n >= 3 && !CL_NULL_P(args[2])) {
         if (!CL_FIXNUM_P(args[2]) || CL_FIXNUM_VAL(args[2]) < 0)
             cl_error(CL_ERR_TYPE, "%s: max-length must be a non-negative integer", who);
-        if ((uint32_t)CL_FIXNUM_VAL(args[2]) < maxlen)
-            maxlen = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        if ((uint32_t)CL_FIXNUM_INT32(args[2]) < maxlen)
+            maxlen = (uint32_t)CL_FIXNUM_INT32(args[2]);
     }
     buf = (maxlen <= UDP_STACK_BUF) ? sbuf : (uint8_t *)malloc(maxlen ? maxlen : 1);
     if (!buf) cl_error(CL_ERR_GENERAL, "%s: out of memory", who);
@@ -5313,7 +5313,7 @@ static CL_Obj bi_udp_multicast_configure(CL_Obj *args, int n)
     if (args[1] != unset) {
         if (!CL_FIXNUM_P(args[1]) || CL_FIXNUM_VAL(args[1]) < 0 || CL_FIXNUM_VAL(args[1]) > 255)
             cl_error(CL_ERR_TYPE, "%s: hops must be an integer 0-255", who);
-        hops = (int)CL_FIXNUM_VAL(args[1]);
+        hops = (int)CL_FIXNUM_INT32(args[1]);
     }
     if (args[2] != unset)
         loop = CL_NULL_P(args[2]) ? 0 : 1;

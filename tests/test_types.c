@@ -24,6 +24,25 @@ static void teardown(void)
 
 /* --- Fixnum tests --- */
 
+/* CL_FIXNUM_INT32 (specs/obj64.md): exact inside the int32_t range, and
+ * saturating beyond it in the 64-bit layout, never wrapping. */
+TEST(fixnum_int32)
+{
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(0)) == 0);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(-1)) == -1);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(1073741823)) == 1073741823);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(-1073741824)) == -1073741824);
+#ifdef CL_OBJ64
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(CL_FIXNUM_MAX)) == INT32_MAX);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(CL_FIXNUM_MIN)) == INT32_MIN);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(INT64_C(1) << 32)) == INT32_MAX);
+#else
+    ASSERT(sizeof(CL_Obj) == 4 && sizeof(CL_Fix) == 4);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(CL_FIXNUM_MAX)) == CL_FIXNUM_MAX);
+    ASSERT(CL_FIXNUM_INT32(CL_MAKE_FIXNUM(CL_FIXNUM_MIN)) == CL_FIXNUM_MIN);
+#endif
+}
+
 TEST(fixnum_zero)
 {
     CL_Obj obj = CL_MAKE_FIXNUM(0);
@@ -191,6 +210,7 @@ int main(void)
     test_init();
     setup();
 
+    RUN(fixnum_int32);
     RUN(fixnum_zero);
     RUN(fixnum_positive);
     RUN(fixnum_negative);

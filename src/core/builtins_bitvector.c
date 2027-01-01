@@ -39,7 +39,7 @@ static CL_Obj bi_bit(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "BIT: index must be a fixnum");
     bv = (CL_BitVector *)CL_OBJ_TO_PTR(args[0]);
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= cl_bv_active_length(bv))
         cl_error(CL_ERR_ARGS, "BIT: index %d out of range (length %d)",
                  (int)idx, (int)cl_bv_active_length(bv));
@@ -58,7 +58,7 @@ static CL_Obj bi_sbit(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "SBIT: not a simple bit vector");
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "SBIT: index must be a fixnum");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= bv->length)
         cl_error(CL_ERR_ARGS, "SBIT: index %d out of range", (int)idx);
     return CL_MAKE_FIXNUM(cl_bv_get_bit(bv, (uint32_t)idx));
@@ -77,8 +77,8 @@ static CL_Obj bi_setf_bit(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[2]))
         cl_error(CL_ERR_TYPE, "(SETF BIT): value must be 0 or 1");
     bv = (CL_BitVector *)CL_OBJ_TO_PTR(args[0]);
-    idx = CL_FIXNUM_VAL(args[1]);
-    val = CL_FIXNUM_VAL(args[2]);
+    idx = CL_FIXNUM_INT32(args[1]);
+    val = CL_FIXNUM_INT32(args[2]);
     if (idx < 0 || (uint32_t)idx >= cl_bv_active_length(bv))
         cl_error(CL_ERR_ARGS, "(SETF BIT): index %d out of range", (int)idx);
     if (val != 0 && val != 1)
@@ -102,8 +102,8 @@ static CL_Obj bi_setf_sbit(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "(SETF SBIT): index must be a fixnum");
     if (!CL_FIXNUM_P(args[2]))
         cl_error(CL_ERR_TYPE, "(SETF SBIT): value must be 0 or 1");
-    idx = CL_FIXNUM_VAL(args[1]);
-    val = CL_FIXNUM_VAL(args[2]);
+    idx = CL_FIXNUM_INT32(args[1]);
+    val = CL_FIXNUM_INT32(args[2]);
     if (idx < 0 || (uint32_t)idx >= bv->length)
         cl_error(CL_ERR_ARGS, "(SETF SBIT): index %d out of range", (int)idx);
     if (val != 0 && val != 1)

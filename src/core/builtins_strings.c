@@ -250,7 +250,7 @@ static CL_Obj bi_digit_char_p(CL_Obj *args, int n)
 {
     int c, radix, weight;
     c = require_char(args[0], "DIGIT-CHAR-P");
-    radix = (n > 1 && CL_FIXNUM_P(args[1])) ? CL_FIXNUM_VAL(args[1]) : 10;
+    radix = (n > 1 && CL_FIXNUM_P(args[1])) ? CL_FIXNUM_INT32(args[1]) : 10;
     if (c >= '0' && c <= '9')
         weight = c - '0';
     else if (c >= 'A' && c <= 'Z')
@@ -402,7 +402,7 @@ static void parse_string_bounds(CL_Obj *args, int n,
     *s1 = 0; *e1 = la; *s2 = 0; *e2 = lb;
     for (i = 2; i + 1 < n; i += 2) {
         CL_Obj key = args[i];
-        int32_t val = CL_FIXNUM_P(args[i + 1]) ? CL_FIXNUM_VAL(args[i + 1]) : 0;
+        int32_t val = CL_FIXNUM_P(args[i + 1]) ? CL_FIXNUM_INT32(args[i + 1]) : 0;
         if (CL_NULL_P(args[i + 1])) continue; /* NIL means default */
         if (key == cl_intern_keyword("START1", 6)) *s1 = (uint32_t)val;
         else if (key == cl_intern_keyword("END1", 4)) *e1 = (uint32_t)val;
@@ -577,14 +577,14 @@ static void parse_case_bounds(const char *func_name, CL_Obj *args, int n,
             seen_start = 1;
             if (!CL_FIXNUM_P(val))
                 cl_signal_type_error(val, "INTEGER", func_name);
-            start = CL_FIXNUM_VAL(val);
+            start = CL_FIXNUM_INT32(val);
         } else if (strcmp(kn, "END") == 0) {
             if (seen_end) continue;
             seen_end = 1;
             if (CL_NULL_P(val)) continue;   /* :END NIL = string length */
             if (!CL_FIXNUM_P(val))
                 cl_signal_type_error(val, "(OR NULL INTEGER)", func_name);
-            end = CL_FIXNUM_VAL(val);
+            end = CL_FIXNUM_INT32(val);
         } else if (strcmp(kn, "ALLOW-OTHER-KEYS") == 0) {
             /* consumed in first pass */
         } else if (!allow_other) {
@@ -715,12 +715,12 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
     int32_t start, end;
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "SUBSEQ: start must be an integer");
-    start = CL_FIXNUM_VAL(args[1]);
+    start = CL_FIXNUM_INT32(args[1]);
 
     if (CL_ANY_STRING_P(args[0])) {
         uint32_t slen = cl_string_length(args[0]);
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : (int32_t)slen;
+            ? CL_FIXNUM_INT32(args[2]) : (int32_t)slen;
         if (start < 0) start = 0;
         if (end > (int32_t)slen) end = (int32_t)slen;
         if (start > end) start = end;
@@ -734,7 +734,7 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
         CL_Obj result;
         int32_t i, rlen;
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : (int32_t)len;
+            ? CL_FIXNUM_INT32(args[2]) : (int32_t)len;
         if (start < 0) start = 0;
         if (end > (int32_t)len) end = (int32_t)len;
         if (start > end) start = end;
@@ -765,7 +765,7 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
         CL_Obj result;
         int32_t i, rlen;
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : (int32_t)len;
+            ? CL_FIXNUM_INT32(args[2]) : (int32_t)len;
         if (start < 0) start = 0;
         if (end > (int32_t)len) end = (int32_t)len;
         if (start > end) start = end;
@@ -791,7 +791,7 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
         CL_Obj result;
         int32_t i, rlen;
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : (int32_t)len;
+            ? CL_FIXNUM_INT32(args[2]) : (int32_t)len;
         if (start < 0) start = 0;
         if (end > (int32_t)len) end = (int32_t)len;
         if (start > end) start = end;
@@ -814,7 +814,7 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
         CL_Obj result;
         int32_t rlen;
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : (int32_t)len;
+            ? CL_FIXNUM_INT32(args[2]) : (int32_t)len;
         if (start < 0) start = 0;
         if (end > (int32_t)len) end = (int32_t)len;
         if (start > end) start = end;
@@ -841,7 +841,7 @@ static CL_Obj bi_subseq(CL_Obj *args, int n)
         CL_GC_PROTECT(result);
         CL_GC_PROTECT(tail);
         end = (n > 2 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-            ? CL_FIXNUM_VAL(args[2]) : 0x7FFFFFFF;
+            ? CL_FIXNUM_INT32(args[2]) : 0x7FFFFFFF;
         while (!CL_NULL_P(list) && i < end) {
             if (i >= start) {
                 CL_Obj cell = cl_cons(cl_car(list), CL_NIL);
@@ -868,7 +868,7 @@ static CL_Obj bi_setf_subseq(CL_Obj *args, int n)
 
     if (!CL_FIXNUM_P(args[2]))
         cl_error(CL_ERR_TYPE, "(SETF SUBSEQ): start must be an integer");
-    start = CL_FIXNUM_VAL(args[2]);
+    start = CL_FIXNUM_INT32(args[2]);
 
     /* Get sequence length */
     if (CL_ANY_STRING_P(seq))
@@ -890,7 +890,7 @@ static CL_Obj bi_setf_subseq(CL_Obj *args, int n)
     }
 
     end = (n > 3 && !CL_NULL_P(args[3]) && CL_FIXNUM_P(args[3]))
-        ? CL_FIXNUM_VAL(args[3]) : seq_len;
+        ? CL_FIXNUM_INT32(args[3]) : seq_len;
     if (start < 0) start = 0;
     if (end > seq_len) end = seq_len;
     if (start > end) start = end;
@@ -1217,7 +1217,7 @@ static CL_Obj bi_concatenate(CL_Obj *args, int n)
                                     ? CL_NIL : cl_car(cl_cdr(rest));
                 int is_char = 0, is_wide = 0, is_bit = 0;
                 int is_u8 = 0, is_s8 = 0, is_u16 = 0, is_s16 = 0;
-                if (CL_FIXNUM_P(lenarg)) len_con = CL_FIXNUM_VAL(lenarg);
+                if (CL_FIXNUM_P(lenarg)) len_con = CL_FIXNUM_INT32(lenarg);
                 /* GC SAFETY (audit tier 4, FS11): the elt-type classifier can
                  * run a deftype expander (cl_vm_apply — compacts), e.g.
                  * (concatenate '(vector octet) …).  Keep the compound type
@@ -1246,7 +1246,7 @@ static CL_Obj bi_concatenate(CL_Obj *args, int n)
                 /* (string [length]) / (bit-vector [length]) etc. — the length,
                  * if any, is the first compound argument. */
                 if (!CL_NULL_P(rest) && CL_FIXNUM_P(cl_car(rest)))
-                    len_con = CL_FIXNUM_VAL(cl_car(rest));
+                    len_con = CL_FIXNUM_INT32(cl_car(rest));
                 result_type = head;
             }
         } else {
@@ -1370,7 +1370,7 @@ static CL_Obj bi_char_accessor(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "CHAR: not a string");
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "CHAR: index must be an integer");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
         cl_error(CL_ERR_ARGS, "CHAR: index %d out of range", (int)idx);
     return CL_MAKE_CHAR(cl_string_char_at(args[0], (uint32_t)idx));
@@ -1385,7 +1385,7 @@ static CL_Obj bi_schar_accessor(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "SCHAR: not a simple-string");
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "SCHAR: index must be an integer");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
         cl_error(CL_ERR_ARGS, "SCHAR: index %d out of range", (int)idx);
     return CL_MAKE_CHAR(cl_string_char_at(args[0], (uint32_t)idx));
@@ -1483,18 +1483,18 @@ static CL_Obj bi_parse_integer(CL_Obj *args, int n)
             const char *kn = cl_symbol_name(args[k]);
             if (strcmp(kn, "START") == 0) {
                 if (!seen_start) {
-                    if (CL_FIXNUM_P(args[k+1])) start = CL_FIXNUM_VAL(args[k+1]);
+                    if (CL_FIXNUM_P(args[k+1])) start = CL_FIXNUM_INT32(args[k+1]);
                     seen_start = 1;
                 }
             } else if (strcmp(kn, "END") == 0) {
                 if (!seen_end) {
-                    if (CL_FIXNUM_P(args[k+1])) end = CL_FIXNUM_VAL(args[k+1]);
+                    if (CL_FIXNUM_P(args[k+1])) end = CL_FIXNUM_INT32(args[k+1]);
                     /* :END NIL means default (string length) — leave end. */
                     seen_end = 1;
                 }
             } else if (strcmp(kn, "RADIX") == 0) {
                 if (!seen_radix) {
-                    if (CL_FIXNUM_P(args[k+1])) radix = CL_FIXNUM_VAL(args[k+1]);
+                    if (CL_FIXNUM_P(args[k+1])) radix = CL_FIXNUM_INT32(args[k+1]);
                     seen_radix = 1;
                 }
             } else if (strcmp(kn, "JUNK-ALLOWED") == 0) {
@@ -1880,9 +1880,9 @@ static CL_Obj bi_digit_char(CL_Obj *args, int n)
     CL_UNUSED(n);
     if (!CL_FIXNUM_P(args[0]))
         cl_error(CL_ERR_TYPE, "DIGIT-CHAR: not an integer");
-    weight = CL_FIXNUM_VAL(args[0]);
+    weight = CL_FIXNUM_INT32(args[0]);
     if (n >= 2 && CL_FIXNUM_P(args[1]))
-        radix = CL_FIXNUM_VAL(args[1]);
+        radix = CL_FIXNUM_INT32(args[1]);
     if (weight < 0 || weight >= radix)
         return CL_NIL;
     if (weight < 10)
@@ -1953,7 +1953,7 @@ static CL_Obj bi_make_string_fn(CL_Obj *args, int n)
 
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) < 0)
         cl_error(CL_ERR_TYPE, "MAKE-STRING: size must be a non-negative integer");
-    size = (uint32_t)CL_FIXNUM_VAL(args[0]);
+    size = (uint32_t)CL_FIXNUM_INT32(args[0]);
 
     /* Parse keyword arguments */
     for (i = 1; i + 1 < n; i += 2) {

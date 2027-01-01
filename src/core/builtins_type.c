@@ -456,7 +456,7 @@ static int typep_builtin_code(CL_Obj obj, uint8_t code)
     case TS_READTABLE:
         /* Readtables are fixnum pool indices */
         if (!CL_FIXNUM_P(obj)) return 0;
-        { int idx = CL_FIXNUM_VAL(obj);
+        { int idx = CL_FIXNUM_INT32(obj);
           return idx >= 0 && idx < CL_RT_POOL_SIZE; }
     case TS_STRUCTURE: return CL_STRUCT_P(obj);
     case TS_THREAD:    return CL_THREAD_P(obj);
@@ -815,7 +815,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
                 CL_Obj size_spec = cl_car(args);
                 if (CL_FIXNUM_P(size_spec)) {
                     CL_Vector *v = (CL_Vector *)CL_OBJ_TO_PTR(obj);
-                    return v->length == (uint32_t)CL_FIXNUM_VAL(size_spec);
+                    return v->length == (uint32_t)CL_FIXNUM_INT32(size_spec);
                 }
                 /* * means any size */
             }
@@ -856,7 +856,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
                         len = cl_string_length(obj);
                     else
                         len = ((CL_Vector *)CL_OBJ_TO_PTR(obj))->length;
-                    return len == (uint32_t)CL_FIXNUM_VAL(size_spec);
+                    return len == (uint32_t)CL_FIXNUM_INT32(size_spec);
                 }
             }
             return 1;
@@ -871,7 +871,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
                 CL_Obj size_spec = cl_car(args);
                 if (CL_FIXNUM_P(size_spec)) {
                     CL_String *s = (CL_String *)CL_OBJ_TO_PTR(obj);
-                    return s->length == (uint32_t)CL_FIXNUM_VAL(size_spec);
+                    return s->length == (uint32_t)CL_FIXNUM_INT32(size_spec);
                 }
             }
             return 1;
@@ -884,7 +884,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
                 CL_Obj size_spec = cl_car(args);
                 if (CL_FIXNUM_P(size_spec)) {
                     CL_BitVector *bv = (CL_BitVector *)CL_OBJ_TO_PTR(obj);
-                    return bv->length == (uint32_t)CL_FIXNUM_VAL(size_spec);
+                    return bv->length == (uint32_t)CL_FIXNUM_INT32(size_spec);
                 }
             }
             return 1;
@@ -922,7 +922,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
                         uint32_t rank = 1;
                         if (CL_VECTOR_P(obj))
                             rank = ((CL_Vector *)CL_OBJ_TO_PTR(obj))->rank;
-                        return rank == (uint32_t)CL_FIXNUM_VAL(dims);
+                        return rank == (uint32_t)CL_FIXNUM_INT32(dims);
                     }
                 }
             }
@@ -935,7 +935,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
             if (!CL_FIXNUM_P(obj) && !CL_BIGNUM_P(obj)) return 0;
             if (cl_arith_minusp(obj)) return 0;
             if (!CL_NULL_P(args) && CL_FIXNUM_P(cl_car(args))) {
-                int32_t bits = CL_FIXNUM_VAL(cl_car(args));
+                int32_t bits = CL_FIXNUM_INT32(cl_car(args));
                 CL_Obj limit;
                 int res;
                 /* The ash can allocate a bignum limit — obj (itself a
@@ -969,7 +969,7 @@ static int typep_check(CL_Obj obj, CL_Obj type_spec)
             strcmp(cl_symbol_name(head), "SIGNED-BYTE") == 0) {
             if (!CL_FIXNUM_P(obj) && !CL_BIGNUM_P(obj)) return 0;
             if (!CL_NULL_P(args) && CL_FIXNUM_P(cl_car(args))) {
-                int32_t bits = CL_FIXNUM_VAL(cl_car(args));
+                int32_t bits = CL_FIXNUM_INT32(cl_car(args));
                 CL_Obj half, neg_half;
                 int res;
                 /* obj crosses the ash/negate/sub allocations; half is read
@@ -2312,7 +2312,7 @@ static int_range_t parse_integer_spec(CL_Obj type)
                         const char *ns = cl_symbol_name(n);
                         if (strcmp(ns, "*") == 0) { r.known = 1; r.lo = 0; return r; }
                     } else if (CL_FIXNUM_P(n)) {
-                        int32_t nv = CL_FIXNUM_VAL(n);
+                        int32_t nv = CL_FIXNUM_INT32(n);
                         if (nv >= 0 && nv < 62) {
                             r.known = 1;
                             r.lo = 0;
@@ -2334,7 +2334,7 @@ static int_range_t parse_integer_spec(CL_Obj type)
                         const char *ns = cl_symbol_name(n);
                         if (strcmp(ns, "*") == 0) { r.known = 1; return r; }
                     } else if (CL_FIXNUM_P(n)) {
-                        int32_t nv = CL_FIXNUM_VAL(n);
+                        int32_t nv = CL_FIXNUM_INT32(n);
                         if (nv >= 1 && nv <= 63) {
                             r.known = 1;
                             r.lo = -(int64_t)((uint64_t)1 << (nv - 1));
@@ -2481,7 +2481,7 @@ static int exact_int_range(CL_Obj spec, CL_Obj *lo, CL_Obj *hi)
         int is_signed = strcmp(hn, "SIGNED-BYTE") == 0;
         int32_t n;
         if (!CL_FIXNUM_P(arg)) return 0;
-        n = CL_FIXNUM_VAL(arg);
+        n = CL_FIXNUM_INT32(arg);
         if (n < 1 || n > MAX_EXACT_BYTE_WIDTH) return 0;
         *hi = cl_arith_ash(CL_MAKE_FIXNUM(1), CL_MAKE_FIXNUM(n - is_signed));
         *lo = is_signed ? cl_arith_negate(*hi) : CL_MAKE_FIXNUM(0);

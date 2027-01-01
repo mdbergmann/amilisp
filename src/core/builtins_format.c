@@ -233,7 +233,7 @@ static void fmt_parse_directive(FmtCtx *ctx, FmtDirective *d)
             CL_Obj arg = fmt_next_arg(ctx);
             if (pi < FMT_MAX_PARAMS) {
                 if (CL_FIXNUM_P(arg)) {
-                    d->params[pi] = CL_FIXNUM_VAL(arg);
+                    d->params[pi] = CL_FIXNUM_INT32(arg);
                     d->param_given[pi] = 1;
                 } else if (CL_CHAR_P(arg)) {
                     d->params[pi] = CL_CHAR_VAL(arg);
@@ -780,19 +780,25 @@ static void fmt_radix(FmtCtx *ctx, FmtDirective *d)
         fmt_padded_integer(ctx, &shifted, radix);
     } else {
         CL_Obj arg = fmt_next_arg(ctx);
+        CL_Fix v = 0;
         int32_t n;
         if (!CL_INTEGER_P(arg)) {
             cl_princ_to_stream(arg, ctx->stream);
             return;
         }
         if (CL_FIXNUM_P(arg))
-            n = CL_FIXNUM_VAL(arg);
-        else {
-            /* Bignum — render decimal and parse (simple approach) */
-            char buf[64];
-            cl_princ_to_string(arg, buf, sizeof(buf));
-            n = (int32_t)strtol(buf, NULL, 10);
+            v = CL_FIXNUM_VAL(arg);
+        if (!CL_FIXNUM_P(arg) || v != (CL_Fix)(int32_t)v) {
+            /* Bignum or wide fixnum: the English and Roman printers take
+             * int32_t, so print the whole value in decimal. */
+            int dyn_mark = cl_dyn_top;
+            cl_dynbind_c(SYM_PRINT_BASE, CL_MAKE_FIXNUM(10));
+            cl_dynbind_c(SYM_PRINT_RADIX, CL_NIL);
+            cl_princ_to_stream(arg, ctx->stream);
+            cl_dynbind_restore_to(dyn_mark);
+            return;
         }
+        n = (int32_t)v;
 
         if (d->colon && d->atsign) {
             /* ~:@R — old Roman */
@@ -1134,7 +1140,7 @@ static void fmt_conditional(FmtCtx *ctx, FmtDirective *d)
         CL_Obj arg = fmt_next_arg(ctx);
         int32_t idx = 0;
         if (CL_FIXNUM_P(arg))
-            idx = CL_FIXNUM_VAL(arg);
+            idx = CL_FIXNUM_INT32(arg);
         if (idx >= 0 && idx < n_clauses) {
             /* Check if this is the default clause */
             selected = (int)idx;

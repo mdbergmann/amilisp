@@ -210,7 +210,7 @@ static CL_Obj bi_amiga_open_library(CL_Obj *args, int nargs)
     memcpy(namebuf, s->data, s->length);
     namebuf[s->length] = '\0';
     version = (nargs > 1 && !CL_NULL_P(args[1]))
-              ? (uint32_t)CL_FIXNUM_VAL(args[1]) : 0;
+              ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     base = platform_amiga_open_library(namebuf, version);
     if (base == 0)
         return CL_NIL;
@@ -281,7 +281,7 @@ static CL_Obj bi_amiga_call_library(CL_Obj *args, int nargs)
                      "AMIGA:CALL-LIBRARY: result-kind must be 0 (unsigned), "
                      "1 (void), 2 (pointer), 3 (signed), 4 (bool), 5 (u16), "
                      "6 (i16), 7 (u8) or 8 (i8)");
-        kind = (int)CL_FIXNUM_VAL(args[3]);
+        kind = (int)CL_FIXNUM_INT32(args[3]);
     }
 
     /* Clear register array */
@@ -352,7 +352,7 @@ static CL_Obj bi_amiga_call_library_fast(CL_Obj *args, int nargs)
     if (!CL_FIXNUM_P(args[2]))
         cl_error(CL_ERR_TYPE,
                  "AMIGA:CALL-LIBRARY-FAST: regspec must be a fixnum");
-    regspec = (uint32_t)CL_FIXNUM_VAL(args[2]);
+    regspec = (uint32_t)CL_FIXNUM_INT32(args[2]);
 
     n_regs = nargs - 3;
     if (n_regs < 0 || n_regs > 7)
@@ -422,7 +422,7 @@ static CL_Obj bi_amiga_alloc_chip(CL_Obj *args, int nargs)
     (void)nargs;
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) <= 0)
         cl_error(CL_ERR_ARGS, "AMIGA:ALLOC-CHIP: size must be a positive integer");
-    size = (uint32_t)CL_FIXNUM_VAL(args[0]);
+    size = (uint32_t)CL_FIXNUM_INT32(args[0]);
     addr = platform_amiga_alloc_chip(size);
     if (addr == 0)
         cl_error(CL_ERR_GENERAL, "AMIGA:ALLOC-CHIP: allocation of %u bytes failed",
@@ -567,7 +567,7 @@ static CL_Obj bi_amiga_arexx_send(CL_Obj *args, int nargs)
     if (nargs >= 3) {
         if (!CL_FIXNUM_P(args[2]) || CL_FIXNUM_VAL(args[2]) <= 0)
             cl_error(CL_ERR_ARGS, "AMIGA:AREXX-SEND: result-size must be a positive integer");
-        res_size = (int)CL_FIXNUM_VAL(args[2]);
+        res_size = (int)CL_FIXNUM_INT32(args[2]);
     }
     /* Type-check the command before converting the port name: arexx_string_arg()
      * itself cl_error()s (a noreturn longjmp) on a bad type, which would
@@ -783,25 +783,25 @@ static CL_Obj make_libcall_stub_checked(const char *who, CL_Obj *args)
         cl_error(CL_ERR_ARGS,
                  "%s: %s: LVO offset must be a negative integer >= -32768",
                  who, cl_symbol_name(name));
-    lvo = CL_FIXNUM_VAL(args[2]);
+    lvo = CL_FIXNUM_INT32(args[2]);
     if (!CL_FIXNUM_P(args[3]) || CL_FIXNUM_VAL(args[3]) < 0 ||
         CL_FIXNUM_VAL(args[3]) > 0x0FFFFFFF)
         cl_error(CL_ERR_ARGS,
                  "%s: %s: register spec must be a fixnum of up to 7 "
                  "register nibbles", who, cl_symbol_name(name));
-    nibbles = CL_FIXNUM_VAL(args[3]);
+    nibbles = CL_FIXNUM_INT32(args[3]);
     if (!CL_FIXNUM_P(args[4]) || CL_FIXNUM_VAL(args[4]) < 0 ||
         CL_FIXNUM_VAL(args[4]) > CL_AMIGA_RES_KIND_MAX)
         cl_error(CL_ERR_ARGS, "%s: %s: result kind must be 0..%d",
                  who, cl_symbol_name(name), CL_AMIGA_RES_KIND_MAX);
-    kind = CL_FIXNUM_VAL(args[4]);
+    kind = CL_FIXNUM_INT32(args[4]);
     if (!CL_FIXNUM_P(args[5]) || CL_FIXNUM_VAL(args[5]) < 0 ||
         CL_FIXNUM_VAL(args[5]) > 7)
         cl_error(CL_ERR_ARGS,
                  "%s: %s: argument count must be 0..7 "
                  "(more registers go through AMIGA:CALL-LIBRARY)",
                  who, cl_symbol_name(name));
-    nparams = CL_FIXNUM_VAL(args[5]);
+    nparams = CL_FIXNUM_INT32(args[5]);
     /* Every used nibble must name a register the dispatcher loads
      * (D0-D7/A0-A4 = 0..12; 13 = A5 is its scratch register). */
     for (i = 0; i < nparams; i++) {

@@ -589,7 +589,7 @@ static CL_Obj bi_inspect_parts(CL_Obj *args, int n)
     int limit = 0;
 
     if (n > 1 && CL_FIXNUM_P(args[1]) && CL_FIXNUM_VAL(args[1]) > 0)
-        limit = CL_FIXNUM_VAL(args[1]);
+        limit = CL_FIXNUM_INT32(args[1]);
 
     count = cl_inspect_component_count(obj);
     shown = (limit > 0 && count > limit) ? limit : count;

@@ -76,7 +76,7 @@ CL_Readtable *cl_readtable_current(void)
     int idx;
     rt_val = cl_symbol_value(SYM_STAR_READTABLE);
     if (CL_FIXNUM_P(rt_val)) {
-        idx = CL_FIXNUM_VAL(rt_val);
+        idx = CL_FIXNUM_INT32(rt_val);
         if (idx >= 0 && idx < CL_RT_POOL_SIZE)
             return &cl_readtable_pool[idx];
     }
@@ -131,7 +131,7 @@ uint8_t cl_readtable_syntax(const CL_Readtable *rt, int ch)
     if (CL_NULL_P(rt->high)) return CL_CHAR_CONSTITUENT;
     e = high_entry(rt, CL_MAKE_CHAR(ch));
     return CL_NULL_P(e) ? CL_CHAR_CONSTITUENT
-                        : (uint8_t)CL_FIXNUM_VAL(cl_car(e));
+                        : (uint8_t)CL_FIXNUM_INT32(cl_car(e));
 }
 
 CL_Obj cl_readtable_macro_fn(const CL_Readtable *rt, int ch)
@@ -236,7 +236,7 @@ void cl_readtable_reclaim(void)
     /* Mark current *readtable* value */
     rt_cur = cl_symbol_value(SYM_STAR_READTABLE);
     if (CL_FIXNUM_P(rt_cur)) {
-        idx = CL_FIXNUM_VAL(rt_cur);
+        idx = CL_FIXNUM_INT32(rt_cur);
         if (idx >= 0 && idx < CL_RT_POOL_SIZE)
             in_use |= (1u << idx);
     }
@@ -246,7 +246,7 @@ void cl_readtable_reclaim(void)
         if (cl_dyn_stack[i].symbol == SYM_STAR_READTABLE) {
             CL_Obj val = cl_dyn_stack[i].old_value;
             if (CL_FIXNUM_P(val)) {
-                idx = CL_FIXNUM_VAL(val);
+                idx = CL_FIXNUM_INT32(val);
                 if (idx >= 0 && idx < CL_RT_POOL_SIZE)
                     in_use |= (1u << idx);
             }

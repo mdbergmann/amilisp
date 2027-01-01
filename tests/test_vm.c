@@ -9257,6 +9257,13 @@ TEST(eval_format_radix_cardinal)
     ASSERT_STR_EQ(eval_print("(format nil \"~R\" 100)"), "\"one hundred\"");
     ASSERT_STR_EQ(eval_print("(format nil \"~R\" 1000)"), "\"one thousand\"");
     ASSERT_STR_EQ(eval_print("(format nil \"~R\" 1234)"), "\"one thousand two hundred thirty-four\"");
+    /* Beyond int32_t: the whole value in decimal, never a truncated one
+     * (2^32+1 printed "one"), whatever *PRINT-BASE* says. */
+    ASSERT_STR_EQ(eval_print("(format nil \"~R\" 4294967297)"), "\"4294967297\"");
+    ASSERT_STR_EQ(eval_print("(format nil \"~:R\" 2147483648)"), "\"2147483648\"");
+    ASSERT_STR_EQ(eval_print("(format nil \"~@R\" 4294967301)"), "\"4294967301\"");
+    ASSERT_STR_EQ(eval_print("(let ((*print-base* 16) (*print-radix* t)) (format nil \"~R\" (- (expt 10 20))))"),
+                  "\"-100000000000000000000\"");
 }
 
 TEST(eval_format_radix_ordinal)

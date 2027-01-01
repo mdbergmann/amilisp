@@ -452,7 +452,7 @@ static int seq_ctor_type_class(CL_Obj rt, int depth, int32_t *len_out)
                 }
                 return -1;
             }
-            if (CL_FIXNUM_P(lenarg)) *len_out = CL_FIXNUM_VAL(lenarg);
+            if (CL_FIXNUM_P(lenarg)) *len_out = CL_FIXNUM_INT32(lenarg);
             return cls;
         }
     }
@@ -751,8 +751,8 @@ static CL_Obj bi_mismatch(CL_Obj *args, int n)
         if (args[ki] == KW_TEST) test_fn = cl_coerce_funcdesig(args[ki + 1], ":TEST");
         else if (args[ki] == KW_TEST_NOT) test_not_fn = cl_coerce_funcdesig(args[ki + 1], ":TEST-NOT");
         else if (args[ki] == KW_KEY) key_fn = CL_NULL_P(args[ki + 1]) ? CL_NIL : cl_coerce_funcdesig(args[ki + 1], ":KEY");
-        else if (args[ki] == KW_START1 && CL_FIXNUM_P(args[ki + 1])) start1 = CL_FIXNUM_VAL(args[ki + 1]);
-        else if (args[ki] == KW_START2 && CL_FIXNUM_P(args[ki + 1])) start2 = CL_FIXNUM_VAL(args[ki + 1]);
+        else if (args[ki] == KW_START1 && CL_FIXNUM_P(args[ki + 1])) start1 = CL_FIXNUM_INT32(args[ki + 1]);
+        else if (args[ki] == KW_START2 && CL_FIXNUM_P(args[ki + 1])) start2 = CL_FIXNUM_INT32(args[ki + 1]);
         else if (args[ki] == KW_FROM_END) from_end = !CL_NULL_P(args[ki + 1]);
     }
 
@@ -765,9 +765,9 @@ static CL_Obj bi_mismatch(CL_Obj *args, int n)
     for (ki = ((n - 2) & ~1); ki >= 2; ki -= 2) {
         if (ki + 1 >= n) continue;
         if (args[ki] == KW_END1 && !CL_NULL_P(args[ki + 1]) && CL_FIXNUM_P(args[ki + 1]))
-            end1 = CL_FIXNUM_VAL(args[ki + 1]);
+            end1 = CL_FIXNUM_INT32(args[ki + 1]);
         if (args[ki] == KW_END2 && !CL_NULL_P(args[ki + 1]) && CL_FIXNUM_P(args[ki + 1]))
-            end2 = CL_FIXNUM_VAL(args[ki + 1]);
+            end2 = CL_FIXNUM_INT32(args[ki + 1]);
     }
 
     /* GC SAFETY: apply_key/call_test run user code that can compact — the
@@ -869,8 +869,8 @@ static CL_Obj bi_search(CL_Obj *args, int n)
         if (args[ki] == KW_TEST) test_fn = cl_coerce_funcdesig(args[ki + 1], ":TEST");
         else if (args[ki] == KW_TEST_NOT) test_not_fn = cl_coerce_funcdesig(args[ki + 1], ":TEST-NOT");
         else if (args[ki] == KW_KEY) key_fn = CL_NULL_P(args[ki + 1]) ? CL_NIL : cl_coerce_funcdesig(args[ki + 1], ":KEY");
-        else if (args[ki] == KW_START1 && CL_FIXNUM_P(args[ki + 1])) start1 = CL_FIXNUM_VAL(args[ki + 1]);
-        else if (args[ki] == KW_START2 && CL_FIXNUM_P(args[ki + 1])) start2 = CL_FIXNUM_VAL(args[ki + 1]);
+        else if (args[ki] == KW_START1 && CL_FIXNUM_P(args[ki + 1])) start1 = CL_FIXNUM_INT32(args[ki + 1]);
+        else if (args[ki] == KW_START2 && CL_FIXNUM_P(args[ki + 1])) start2 = CL_FIXNUM_INT32(args[ki + 1]);
         else if (args[ki] == KW_FROM_END) from_end = !CL_NULL_P(args[ki + 1]);
     }
 
@@ -882,9 +882,9 @@ static CL_Obj bi_search(CL_Obj *args, int n)
     for (ki = ((n - 2) & ~1); ki >= 2; ki -= 2) {
         if (ki + 1 >= n) continue;
         if (args[ki] == KW_END1 && !CL_NULL_P(args[ki + 1]) && CL_FIXNUM_P(args[ki + 1]))
-            end1 = CL_FIXNUM_VAL(args[ki + 1]);
+            end1 = CL_FIXNUM_INT32(args[ki + 1]);
         if (args[ki] == KW_END2 && !CL_NULL_P(args[ki + 1]) && CL_FIXNUM_P(args[ki + 1]))
-            end2 = CL_FIXNUM_VAL(args[ki + 1]);
+            end2 = CL_FIXNUM_INT32(args[ki + 1]);
     }
 
     sublen = end1 - start1;

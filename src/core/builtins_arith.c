@@ -799,7 +799,7 @@ static CL_Obj bi_logbitp(CL_Obj *args, int n)
      * integers all infinitely-extending sign bits are set (T). */
     if (!CL_FIXNUM_P(args[0]))
         return cl_arith_minusp(args[1]) ? SYM_T : CL_NIL;
-    index = CL_FIXNUM_VAL(args[0]);
+    index = CL_FIXNUM_INT32(args[0]);
     return cl_arith_logbitp(index, args[1]) ? SYM_T : CL_NIL;
 }
 
@@ -960,7 +960,7 @@ static CL_Obj bi_boole(CL_Obj *args, int n)
     check_integer(args[2], "BOOLE");
     if (!CL_FIXNUM_P(args[0]))
         cl_error(CL_ERR_TYPE, "BOOLE: operation must be a fixnum");
-    op = CL_FIXNUM_VAL(args[0]);
+    op = CL_FIXNUM_INT32(args[0]);
     a = args[1];
     b = args[2];
     switch (op) {
@@ -1323,7 +1323,7 @@ static CL_Obj bi_scale_float(CL_Obj *args, int n)
     check_float(args[0], "SCALE-FLOAT");
     check_integer(args[1], "SCALE-FLOAT");
     val = cl_to_double(args[0]);
-    scale = CL_FIXNUM_P(args[1]) ? CL_FIXNUM_VAL(args[1])
+    scale = CL_FIXNUM_P(args[1]) ? CL_FIXNUM_INT32(args[1])
         : (int32_t)cl_to_double(args[1]);
     result = ldexp(val, scale);
     if (CL_DOUBLE_FLOAT_P(args[0]))

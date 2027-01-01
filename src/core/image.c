@@ -583,9 +583,9 @@ static void image_write_bytecode_blob(ImgWriter *w, uint32_t off,
     iw_u32(w, code_len);
     iw_bytes(w, bc->code, code_len);
     iw_u16(w, n_const);
-    iw_bytes(w, bc->constants, (uint32_t)n_const * 4u);
+    iw_bytes(w, bc->constants, (uint32_t)n_const * (uint32_t)sizeof(CL_Obj));
     iw_u8(w, n_keys);
-    iw_bytes(w, bc->key_syms, (uint32_t)n_keys * 4u);
+    iw_bytes(w, bc->key_syms, (uint32_t)n_keys * (uint32_t)sizeof(CL_Obj));
     iw_bytes(w, bc->key_slots, n_keys);
     if (n_keys) {
         if (bc->key_suppliedp_slots) {
@@ -1506,9 +1506,9 @@ int cl_image_restore_staged(void)
         code_len = ir_u32(&r);
         (void)ir_ptr(&r, code_len);
         n_const = ir_u16(&r);
-        (void)ir_ptr(&r, (uint32_t)n_const * 4u);
+        (void)ir_ptr(&r, (uint32_t)n_const * (uint32_t)sizeof(CL_Obj));
         n_keys = ir_u8(&r);
-        (void)ir_ptr(&r, (uint32_t)n_keys * 6u);
+        (void)ir_ptr(&r, (uint32_t)n_keys * ((uint32_t)sizeof(CL_Obj) + 2u));
         lm_count = ir_u16(&r);
         (void)ir_ptr(&r, (uint32_t)lm_count * (uint32_t)sizeof(CL_LineEntry));
         if (ir_u16(&r) > n_sources)
@@ -1690,25 +1690,25 @@ int cl_image_restore_staged(void)
                 bc->code_len = code_len;
 
                 n_const = ir_u16(&br);
-                p = ir_ptr(&br, (uint32_t)n_const * 4u);
+                p = ir_ptr(&br, (uint32_t)n_const * (uint32_t)sizeof(CL_Obj));
                 if (n_const) {
                     bc->constants =
-                        (CL_Obj *)platform_alloc((uint32_t)n_const * 4u);
+                        (CL_Obj *)platform_alloc((uint32_t)n_const * (uint32_t)sizeof(CL_Obj));
                     if (!bc->constants)
                         image_fatal("out of memory attaching %u constants "
                                     "at 0x%08x", (unsigned)n_const,
                                     (unsigned)off);
-                    memcpy(bc->constants, p, (uint32_t)n_const * 4u);
+                    memcpy(bc->constants, p, (uint32_t)n_const * (uint32_t)sizeof(CL_Obj));
                 } else {
                     bc->constants = NULL;
                 }
                 bc->n_constants = n_const;
 
                 n_keys = ir_u8(&br);
-                p = ir_ptr(&br, (uint32_t)n_keys * 6u);
+                p = ir_ptr(&br, (uint32_t)n_keys * ((uint32_t)sizeof(CL_Obj) + 2u));
                 if (n_keys) {
                     bc->key_syms =
-                        (CL_Obj *)platform_alloc((uint32_t)n_keys * 4u);
+                        (CL_Obj *)platform_alloc((uint32_t)n_keys * (uint32_t)sizeof(CL_Obj));
                     bc->key_slots = (uint8_t *)platform_alloc(n_keys);
                     bc->key_suppliedp_slots =
                         (uint8_t *)platform_alloc(n_keys);
@@ -1717,10 +1717,11 @@ int cl_image_restore_staged(void)
                         image_fatal("out of memory attaching %u key params "
                                     "at 0x%08x", (unsigned)n_keys,
                                     (unsigned)off);
-                    memcpy(bc->key_syms, p, (uint32_t)n_keys * 4u);
-                    memcpy(bc->key_slots, p + (uint32_t)n_keys * 4u, n_keys);
+                    memcpy(bc->key_syms, p, (uint32_t)n_keys * (uint32_t)sizeof(CL_Obj));
+                    memcpy(bc->key_slots, p + (uint32_t)n_keys * (uint32_t)sizeof(CL_Obj), n_keys);
                     memcpy(bc->key_suppliedp_slots,
-                           p + (uint32_t)n_keys * 5u, n_keys);
+                           p + (uint32_t)n_keys * ((uint32_t)sizeof(CL_Obj) + 1u),
+                           n_keys);
                 } else {
                     bc->key_syms = NULL;
                     bc->key_slots = NULL;
@@ -2020,7 +2021,7 @@ static CL_Obj bi_save_image(CL_Obj *args, int nargs)
                     cl_error(CL_ERR_TYPE,
                              "SAVE-IMAGE: :HEAP-SIZE must be a positive "
                              "number of bytes, e.g. (* 16 1024 1024)");
-                heap = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
+                heap = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
                 heap_given = 1;
             }
         } else

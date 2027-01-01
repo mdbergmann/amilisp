@@ -41,7 +41,7 @@ static int32_t print_level(void)
     if (CL_NULL_P(SYM_PRINT_LEVEL)) return -1;
     val = cl_symbol_value(SYM_PRINT_LEVEL);
     if (CL_NULL_P(val)) return -1;
-    if (CL_FIXNUM_P(val)) return CL_FIXNUM_VAL(val);
+    if (CL_FIXNUM_P(val)) return CL_FIXNUM_INT32(val);
     return -1;
 }
 
@@ -52,7 +52,7 @@ static int32_t print_length(void)
     if (CL_NULL_P(SYM_PRINT_LENGTH)) return -1;
     val = cl_symbol_value(SYM_PRINT_LENGTH);
     if (CL_NULL_P(val)) return -1;
-    if (CL_FIXNUM_P(val)) return CL_FIXNUM_VAL(val);
+    if (CL_FIXNUM_P(val)) return CL_FIXNUM_INT32(val);
     return -1;
 }
 
@@ -64,7 +64,7 @@ static int32_t print_base(void)
     if (CL_NULL_P(SYM_PRINT_BASE)) return 10;
     v = cl_symbol_value(SYM_PRINT_BASE);
     if (!CL_FIXNUM_P(v)) return 10;
-    val = CL_FIXNUM_VAL(v);
+    val = CL_FIXNUM_INT32(v);
     if (val < 2 || val > 36) return 10;
     return val;
 }
@@ -189,7 +189,7 @@ static int32_t print_right_margin(void)
     if (CL_NULL_P(SYM_PRINT_RIGHT_MARGIN)) return 72;
     val = cl_symbol_value(SYM_PRINT_RIGHT_MARGIN);
     if (CL_NULL_P(val)) return 72;
-    if (CL_FIXNUM_P(val)) return CL_FIXNUM_VAL(val);
+    if (CL_FIXNUM_P(val)) return CL_FIXNUM_INT32(val);
     return 72;
 }
 
@@ -1090,7 +1090,7 @@ static int try_pprint_dispatch(CL_Obj *obj_p)
         CL_Obj entry = cl_car(cur);
         CL_Obj type_spec = cl_car(entry);
         CL_Obj prio_fn = cl_cdr(entry);
-        int32_t prio = CL_FIXNUM_P(cl_car(prio_fn)) ? CL_FIXNUM_VAL(cl_car(prio_fn)) : 0;
+        int32_t prio = CL_FIXNUM_P(cl_car(prio_fn)) ? CL_FIXNUM_INT32(cl_car(prio_fn)) : 0;
 
         if (cl_typep(*obj_p, type_spec) && prio > best_priority) {
             best_priority = prio;
@@ -1479,7 +1479,7 @@ static void print_obj(CL_Obj obj)
             snprintf(rank_buf, sizeof(rank_buf), "#%dA", (int)rank);
             out_str(rank_buf);
             for (d = 0; d < rank; d++)
-                dims[d] = (uint32_t)CL_FIXNUM_VAL(v->data[d]);
+                dims[d] = (uint32_t)CL_FIXNUM_INT32(v->data[d]);
             current_depth++;
             print_array_slice(obj, dims, rank, 0, &rm, max_len);
             current_depth--;

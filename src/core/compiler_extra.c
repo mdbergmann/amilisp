@@ -1187,7 +1187,7 @@ void compile_nth_value(CL_Compiler *c, CL_Obj form)
     c->in_tail = 0;
 
     if (CL_FIXNUM_P(n_form)) {
-        int idx = CL_FIXNUM_VAL(n_form);
+        int idx = CL_FIXNUM_INT32(n_form);
         compile_expr(c, values_form);
         if (idx == 0) {
             /* Primary value is already on stack — nothing to do */
@@ -2702,7 +2702,7 @@ void cl_process_declaration_specifier(CL_Compiler *c, CL_Obj spec, int proclaime
             if (CL_CONS_P(q)) {
                 name = cl_car(q);
                 if (!CL_NULL_P(cl_cdr(q)) && CL_FIXNUM_P(cl_car(cl_cdr(q))))
-                    val = CL_FIXNUM_VAL(cl_car(cl_cdr(q)));
+                    val = CL_FIXNUM_INT32(cl_car(cl_cdr(q)));
             } else {
                 name = q;
             }

@@ -216,13 +216,13 @@ static void octet_range(CL_Obj start_obj, CL_Obj end_obj, uint32_t len,
 {
     if (!CL_FIXNUM_P(start_obj) || CL_FIXNUM_VAL(start_obj) < 0)
         cl_error(CL_ERR_TYPE, "%s: START must be a non-negative integer", who);
-    *start = (uint32_t)CL_FIXNUM_VAL(start_obj);
+    *start = (uint32_t)CL_FIXNUM_INT32(start_obj);
     if (CL_NULL_P(end_obj)) {
         *end = len;
     } else {
         if (!CL_FIXNUM_P(end_obj) || CL_FIXNUM_VAL(end_obj) < 0)
             cl_error(CL_ERR_TYPE, "%s: END must be NIL or a non-negative integer", who);
-        *end = (uint32_t)CL_FIXNUM_VAL(end_obj);
+        *end = (uint32_t)CL_FIXNUM_INT32(end_obj);
     }
     if (*end > len)
         cl_error(CL_ERR_GENERAL, "%s: END %u exceeds the vector's length %u",
@@ -354,8 +354,8 @@ static CL_Obj bi_pbkdf2_sha256(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "%s: ITERATIONS must be a positive integer", who);
     if (!CL_FIXNUM_P(args[3]) || CL_FIXNUM_VAL(args[3]) < 1)
         cl_error(CL_ERR_TYPE, "%s: LENGTH must be a positive integer (octets)", who);
-    iterations = (uint32_t)CL_FIXNUM_VAL(args[2]);
-    length = (uint32_t)CL_FIXNUM_VAL(args[3]);
+    iterations = (uint32_t)CL_FIXNUM_INT32(args[2]);
+    length = (uint32_t)CL_FIXNUM_INT32(args[3]);
     hmac256_key_init(&k, &password, who, "PASSWORD");
     salted = k.inner;
     sha256_update_src(&salted, &salt, 0, salt.len, who, "SALT");

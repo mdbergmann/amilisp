@@ -113,7 +113,7 @@ static CL_Obj bi_ffi_make_fp(CL_Obj *args, int nargs)
     if (!CL_FIXNUM_P(args[0]) && !CL_BIGNUM_P(args[0]))
         cl_error(CL_ERR_TYPE, "FFI:MAKE-FOREIGN-POINTER: address must be an integer");
     addr = cl_ffi_obj_to_u64(args[0]);
-    size = (nargs > 1 && !CL_NULL_P(args[1])) ? (uint32_t)CL_FIXNUM_VAL(args[1]) : 0;
+    size = (nargs > 1 && !CL_NULL_P(args[1])) ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     handle = platform_ffi_register((void *)(uintptr_t)addr);
     return cl_make_foreign_pointer(handle, size, 0);
 }
@@ -171,7 +171,7 @@ static CL_Obj bi_ffi_alloc(CL_Obj *args, int nargs)
     (void)nargs;
     if (!CL_FIXNUM_P(args[0]) || CL_FIXNUM_VAL(args[0]) <= 0)
         cl_error(CL_ERR_ARGS, "FFI:ALLOC-FOREIGN: size must be a positive integer");
-    size = (uint32_t)CL_FIXNUM_VAL(args[0]);
+    size = (uint32_t)CL_FIXNUM_INT32(args[0]);
     handle = platform_ffi_alloc(size);
     if (handle == 0)
         cl_error(CL_ERR_GENERAL, "FFI:ALLOC-FOREIGN: allocation of %u bytes failed",
@@ -222,7 +222,7 @@ static uint8_t *ffi_resolve_at(CL_Obj *args, int nargs, int offset_idx)
     if (!base)
         cl_error(CL_ERR_GENERAL, "FFI: dereference of an invalid/null foreign pointer");
     offset = (nargs > offset_idx && !CL_NULL_P(args[offset_idx]))
-             ? (uint32_t)CL_FIXNUM_VAL(args[offset_idx]) : 0;
+             ? (uint32_t)CL_FIXNUM_INT32(args[offset_idx]) : 0;
     return (uint8_t *)base + offset;
 }
 
@@ -231,7 +231,7 @@ static CL_Obj bi_ffi_peek32(CL_Obj *args, int nargs)
 {
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[1]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint32_t val = platform_ffi_peek32(handle, offset);
     if (val <= (uint32_t)CL_FIXNUM_MAX)
         return CL_MAKE_FIXNUM((int32_t)val);
@@ -249,7 +249,7 @@ static CL_Obj bi_ffi_peek16(CL_Obj *args, int nargs)
 {
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[1]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint16_t val = platform_ffi_peek16(handle, offset);
     return CL_MAKE_FIXNUM((int32_t)val);
 }
@@ -259,7 +259,7 @@ static CL_Obj bi_ffi_peek8(CL_Obj *args, int nargs)
 {
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t offset = (nargs > 1 && !CL_NULL_P(args[1]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[1]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[1]) : 0;
     uint8_t val = platform_ffi_peek8(handle, offset);
     return CL_MAKE_FIXNUM((int32_t)val);
 }
@@ -270,7 +270,7 @@ static CL_Obj bi_ffi_poke32(CL_Obj *args, int nargs)
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t val;
     uint32_t offset = (nargs > 2 && !CL_NULL_P(args[2]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[2]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[2]) : 0;
     if (CL_FIXNUM_P(args[1]))
         val = (uint32_t)CL_FIXNUM_VAL(args[1]);
     else if (CL_BIGNUM_P(args[1])) {
@@ -289,7 +289,7 @@ static CL_Obj bi_ffi_poke16(CL_Obj *args, int nargs)
 {
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t offset = (nargs > 2 && !CL_NULL_P(args[2]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[2]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[2]) : 0;
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "FFI:POKE-U16: value must be a fixnum");
     platform_ffi_poke16(handle, offset, (uint16_t)CL_FIXNUM_VAL(args[1]));
@@ -301,7 +301,7 @@ static CL_Obj bi_ffi_poke8(CL_Obj *args, int nargs)
 {
     uint32_t handle = ffi_get_handle(args[0]);
     uint32_t offset = (nargs > 2 && !CL_NULL_P(args[2]))
-                      ? (uint32_t)CL_FIXNUM_VAL(args[2]) : 0;
+                      ? (uint32_t)CL_FIXNUM_INT32(args[2]) : 0;
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "FFI:POKE-U8: value must be a fixnum");
     platform_ffi_poke8(handle, offset, (uint8_t)CL_FIXNUM_VAL(args[1]));
@@ -363,8 +363,8 @@ static uint32_t ffi_byte_span(CL_Obj source, CL_Obj start_arg, CL_Obj end_arg,
         return 0;
     }
 
-    start = CL_NULL_P(start_arg) ? 0 : (uint32_t)CL_FIXNUM_VAL(start_arg);
-    end   = CL_NULL_P(end_arg)   ? len : (uint32_t)CL_FIXNUM_VAL(end_arg);
+    start = CL_NULL_P(start_arg) ? 0 : (uint32_t)CL_FIXNUM_INT32(start_arg);
+    end   = CL_NULL_P(end_arg)   ? len : (uint32_t)CL_FIXNUM_INT32(end_arg);
     if (!CL_NULL_P(start_arg) && !CL_FIXNUM_P(start_arg))
         cl_error(CL_ERR_TYPE, "%s: START must be a fixnum", who);
     if (!CL_NULL_P(end_arg) && !CL_FIXNUM_P(end_arg))
@@ -407,7 +407,7 @@ static CL_Obj bi_ffi_poke_bytes(CL_Obj *args, int nargs)
     if (nargs > 2 && !CL_NULL_P(args[2])) {
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "FFI:POKE-BYTES: OFFSET must be a fixnum");
-        offset = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        offset = (uint32_t)CL_FIXNUM_INT32(args[2]);
     } else
         offset = 0;
 
@@ -464,7 +464,7 @@ static CL_Obj bi_ffi_poke_bytes(CL_Obj *args, int nargs)
                 cl_error(CL_ERR_TYPE,
                          "FFI:POKE-BYTES: element %u is not an integer",
                          (unsigned)(start + i));
-            v = CL_FIXNUM_VAL(e);
+            v = CL_FIXNUM_INT32(e);
             if (v < 0 || v > 255)
                 cl_error(CL_ERR_TYPE,
                          "FFI:POKE-BYTES: element %u is %d, not in [0,255]",
@@ -500,7 +500,7 @@ static CL_Obj bi_ffi_peek_bytes(CL_Obj *args, int nargs)
     if (nargs > 2 && !CL_NULL_P(args[2])) {
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "FFI:PEEK-BYTES: OFFSET must be a fixnum");
-        offset = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        offset = (uint32_t)CL_FIXNUM_INT32(args[2]);
     } else
         offset = 0;
 
@@ -632,7 +632,7 @@ static CL_Obj bi_ffi_foreign_to_string(CL_Obj *args, int nargs)
                      "non-negative integer or NIL (read to the NUL), got %s",
                      cl_obj_brief(args[1], val, sizeof(val)));
         }
-        maxlen = (uint32_t)CL_FIXNUM_VAL(args[1]);
+        maxlen = (uint32_t)CL_FIXNUM_INT32(args[1]);
     }
     for (len = 0; len < maxlen && cstr[len] != '\0'; len++)
         ;
@@ -876,12 +876,12 @@ static uint32_t stub_index_arg(CL_Obj idx, uint32_t count, CL_Obj name)
         cl_error(CL_ERR_TYPE,
                  "%s: index must be a non-negative fixnum, got %s",
                  stub_display_name(name), cl_type_name(idx));
-    if (count != 0 && (uint32_t)CL_FIXNUM_VAL(idx) >= count)
+    if (count != 0 && (uint32_t)CL_FIXNUM_INT32(idx) >= count)
         cl_error(CL_ERR_ARGS,
                  "%s: index %d is out of range for a %u-element array field",
-                 stub_display_name(name), (int)CL_FIXNUM_VAL(idx),
+                 stub_display_name(name), (int)CL_FIXNUM_INT32(idx),
                  (unsigned)count);
-    return (uint32_t)CL_FIXNUM_VAL(idx);
+    return (uint32_t)CL_FIXNUM_INT32(idx);
 }
 
 /* Read a field of C type CTYPE at P and box it — the peek-* builtins'
@@ -1191,16 +1191,16 @@ static CL_Obj bi_ffi_make_field_stub(CL_Obj *args, int nargs)
             cl_error(CL_ERR_ARGS,
                      "%%MAKE-FIELD-STUB: %s: array element size must be 1, 2, 4 or 8",
                      nm);
-        elt_size = CL_FIXNUM_VAL(args[4]);
+        elt_size = CL_FIXNUM_INT32(args[4]);
         if (nargs > 5 && !CL_NULL_P(args[5])) {
             if (!CL_FIXNUM_P(args[5]))
                 cl_error(CL_ERR_ARGS,
                          "%%MAKE-FIELD-STUB: %s: element count must be 0..65535", nm);
-            count = CL_FIXNUM_VAL(args[5]);
+            count = CL_FIXNUM_INT32(args[5]);
         }
     }
     return make_field_stub_checked("%MAKE-FIELD-STUB", name, kind, ctype,
-                                   CL_FIXNUM_VAL(args[3]), elt_size, count);
+                                   CL_FIXNUM_INT32(args[3]), elt_size, count);
 }
 
 /* The writer symbol of an accessor: %SET-<ACCESSOR>, interned in the
@@ -1310,7 +1310,7 @@ static CL_Obj bi_ffi_define_cstruct_accessors(CL_Obj *args, int nargs)
         nm = cl_symbol_name(acc);
         if (!CL_FIXNUM_P(offset_obj))
             cl_error(CL_ERR_ARGS, "%s: %s: offset must be a fixnum", who, nm);
-        offset = CL_FIXNUM_VAL(offset_obj);
+        offset = CL_FIXNUM_INT32(offset_obj);
 
         if (CL_CONS_P(type) && cl_car(type) == kw_struct) {
             /* Embedded struct: reader only, returns ptr + offset. */
@@ -1336,7 +1336,7 @@ static CL_Obj bi_ffi_define_cstruct_accessors(CL_Obj *args, int nargs)
                     cl_error(CL_ERR_ARGS,
                              "%s: %s: array field needs a positive element count",
                              who, nm);
-                count = CL_FIXNUM_VAL(cnt);
+                count = CL_FIXNUM_INT32(cnt);
             }
 
             /* Reader */
@@ -1627,7 +1627,7 @@ static CL_Obj bi_ffi_call_foreign(CL_Obj *args, int nargs)
     if (!CL_NULL_P(tlist) || !CL_NULL_P(vlist))
         cl_error(CL_ERR_ARGS, "FFI:CALL-FOREIGN: argument type/value count mismatch");
 
-    nfixed = (nargs > 4 && !CL_NULL_P(args[4])) ? (int)CL_FIXNUM_VAL(args[4]) : n;
+    nfixed = (nargs > 4 && !CL_NULL_P(args[4])) ? (int)CL_FIXNUM_INT32(args[4]) : n;
 
     if (platform_ffi_call(fn, ret_type, &rv, n, nfixed, atypes, avals) != 0)
         cl_error(CL_ERR_GENERAL,

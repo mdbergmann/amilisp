@@ -900,7 +900,7 @@ static int try_fold_constant(CL_Compiler *c, CL_Obj form, CL_Obj *out, int depth
         if (!try_fold_constant(c, cl_car(cl_cdr(rest)), &vc, depth + 1)) return 0;
         if (!CL_FIXNUM_P(vn) || !CL_FIXNUM_P(vc)) return 0;
         n = CL_FIXNUM_VAL(vn);
-        count = CL_FIXNUM_VAL(vc);
+        count = CL_FIXNUM_INT32(vc);
         if (count >= 0) {
             /* Left shift via multiply — shifting a negative int64 is UB.
              * count > 30 can only stay in fixnum range for n == 0; keep
@@ -5081,7 +5081,7 @@ static void compile_call(CL_Compiler *c, CL_Obj form)
                 CL_Obj idx_form = cl_car(cl_cdr(args));
                 CL_Obj val_form = is_set ? cl_car(cl_cdr(cl_cdr(args))) : CL_NIL;
                 if (CL_FIXNUM_P(idx_form)) {
-                    int32_t idx = CL_FIXNUM_VAL(idx_form);
+                    int32_t idx = CL_FIXNUM_INT32(idx_form);
                     if (idx >= 0 && idx <= 255) {
                         compile_expr(c, obj_form);
                         if (is_set) {

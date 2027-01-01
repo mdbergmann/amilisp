@@ -7138,6 +7138,12 @@ y" 1))
 (check "format ~R zero" "zero" (format nil "~R" 0))
 (check "format ~R cardinal" "forty-two" (format nil "~R" 42))
 (check "format ~R thousand" "one thousand two hundred thirty-four" (format nil "~R" 1234))
+; Beyond 32 bits: the whole value in decimal, never a truncated one.
+(check "format ~R bignum" "4294967297" (format nil "~R" 4294967297))
+(check "format ~:R bignum" "2147483648" (format nil "~:R" 2147483648))
+(check "format ~@R bignum" "4294967301" (format nil "~@R" 4294967301))
+(check "format ~R bignum base" "-100000000000000000000"
+  (let ((*print-base* 16) (*print-radix* t)) (format nil "~R" (- (expt 10 20)))))
 (check "format ~:R ordinal" "first" (format nil "~:R" 1))
 (check "format ~:R 21" "twenty-first" (format nil "~:R" 21))
 (check "format ~@R roman" "XLII" (format nil "~@R" 42))

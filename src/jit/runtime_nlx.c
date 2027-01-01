@@ -530,7 +530,7 @@ CL_Obj cl_jit_runtime_mv_restore(void)
     int n, i;
     if (t->mv_save_top < 1)
         cl_error(CL_ERR_GENERAL, "OP_MV_RESTORE: value-save stack underflow");
-    n = (int)CL_FIXNUM_VAL(t->mv_save_buf[--t->mv_save_top]);
+    n = (int)CL_FIXNUM_INT32(t->mv_save_buf[--t->mv_save_top]);
     if (n < 0 || n > CL_MAX_MV || t->mv_save_top < n)
         cl_error(CL_ERR_GENERAL, "OP_MV_RESTORE: corrupt value-save record");
     t->mv_save_top -= n;
@@ -620,7 +620,7 @@ void cl_jit_runtime_uwprot_rethrow(void)
         /* Pending HANDLER-CASE clause transfer (cl_handler_case_transfer):
          * target frame index in cl_pending_tag, condition in
          * cl_pending_value.  Mirrors vm.c OP_UWRETHROW. */
-        int i = (int)CL_FIXNUM_VAL(cl_pending_tag);
+        int i = (int)CL_FIXNUM_INT32(cl_pending_tag);
         int j;
         if (i < cl_nlx_floor || i >= cl_nlx_top ||
             cl_nlx_stack[i].type != CL_NLX_HANDLER_CASE) {

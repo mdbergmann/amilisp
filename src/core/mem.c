@@ -1211,7 +1211,7 @@ CL_Obj *cl_vector_data_fn(CL_Vector *v)
          * data[base+1].  base accounts for multi-dim dimension storage. */
         uint32_t base = CL_DISP_BASE_IDX(v);
         if (CL_FIXNUM_P(v->data[base + 1]))
-            offset += (uint32_t)CL_FIXNUM_VAL(v->data[base + 1]);
+            offset += (uint32_t)CL_FIXNUM_INT32(v->data[base + 1]);
         v = (CL_Vector *)CL_OBJ_TO_PTR(v->data[base]);
     }
     {

@@ -191,7 +191,7 @@ int32_t cl_bytevec_check_value(CL_Obj value, int is_signed, int elt_shift,
     if (elt_shift) { lo = is_signed ? -32768 : 0; hi = is_signed ? 32767 : 65535; }
     else           { lo = is_signed ? -128   : 0; hi = is_signed ? 127   : 255; }
     if (!bad) {
-        v = CL_FIXNUM_VAL(value);
+        v = CL_FIXNUM_INT32(value);
         bad = (v < lo || v > hi);
     }
     if (bad)
@@ -353,7 +353,7 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
                 fill_pointer_is_t = 1;
                 flags |= CL_VEC_FLAG_FILL_POINTER;
             } else if (CL_FIXNUM_P(args[i + 1])) {
-                fill_ptr = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
+                fill_ptr = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
                 flags |= CL_VEC_FLAG_FILL_POINTER;
             }
             /* NIL = no fill pointer (default) */
@@ -396,7 +396,7 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
             has_displaced_to = !CL_NULL_P(args[i + 1]);
         } else if (args[i] == KW_DISPLACED_INDEX_OFFSET) {
             if (CL_FIXNUM_P(args[i + 1]))
-                displaced_offset = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
+                displaced_offset = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
         }
     }
 
@@ -428,7 +428,7 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
 
     /* --- 1D case: dim_arg is a fixnum --- */
     if (CL_FIXNUM_P(dim_arg)) {
-        uint32_t length = (uint32_t)CL_FIXNUM_VAL(dim_arg);
+        uint32_t length = (uint32_t)CL_FIXNUM_INT32(dim_arg);
         CL_Obj result;
         CL_Vector *v;
 
@@ -441,7 +441,7 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
         if (CL_FIXNUM_VAL(dim_arg) < 0)
             cl_error(CL_ERR_TYPE,
                      "MAKE-ARRAY: array dimension must be non-negative (got %d)",
-                     (int)CL_FIXNUM_VAL(dim_arg));
+                     (int)CL_FIXNUM_INT32(dim_arg));
         if (length > CL_ARRAY_DIMENSION_LIMIT)
             cl_error(CL_ERR_TYPE,
                      "MAKE-ARRAY: array dimension %u exceeds ARRAY-DIMENSION-LIMIT (%u)",
@@ -818,8 +818,8 @@ static CL_Obj bi_make_array(CL_Obj *args, int n)
             if (CL_FIXNUM_VAL(cl_car(cur)) < 0)
                 cl_error(CL_ERR_TYPE,
                          "MAKE-ARRAY: array dimension must be non-negative (got %d)",
-                         (int)CL_FIXNUM_VAL(cl_car(cur)));
-            dims[rank] = (uint32_t)CL_FIXNUM_VAL(cl_car(cur));
+                         (int)CL_FIXNUM_INT32(cl_car(cur)));
+            dims[rank] = (uint32_t)CL_FIXNUM_INT32(cl_car(cur));
             if (dims[rank] > CL_ARRAY_DIMENSION_LIMIT)
                 cl_error(CL_ERR_TYPE,
                          "MAKE-ARRAY: array dimension %u exceeds ARRAY-DIMENSION-LIMIT (%u)",
@@ -1061,7 +1061,7 @@ static CL_Obj bi_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "AREF: too few arguments");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         /* AREF accesses the underlying array, ignoring any fill pointer
          * (CLHS 'aref'): bound on the total length, not the active length. */
         if (idx < 0 || (uint32_t)idx >= bv->length)
@@ -1074,7 +1074,7 @@ static CL_Obj bi_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "AREF: too few arguments");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
             cl_error(CL_ERR_ARGS, "AREF: index %d out of range", (int)idx);
         return CL_MAKE_CHAR(cl_string_char_at(args[0], (uint32_t)idx));
@@ -1086,7 +1086,7 @@ static CL_Obj bi_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "AREF: too few arguments");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         /* AREF ignores any fill pointer: bound on the total length. */
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "AREF: index %d out of range", (int)idx);
@@ -1109,8 +1109,8 @@ static CL_Obj bi_aref(CL_Obj *args, int n)
             int32_t idx;
             if (!CL_FIXNUM_P(args[d + 1]))
                 cl_error(CL_ERR_TYPE, "AREF: index must be a fixnum");
-            idx = CL_FIXNUM_VAL(args[d + 1]);
-            dim_size = (uint32_t)CL_FIXNUM_VAL(vec->data[d]);
+            idx = CL_FIXNUM_INT32(args[d + 1]);
+            dim_size = (uint32_t)CL_FIXNUM_INT32(vec->data[d]);
             if (idx < 0 || (uint32_t)idx >= dim_size)
                 cl_error(CL_ERR_ARGS, "AREF: index %d out of range for dimension %d (size %d)",
                          (int)idx, d, (int)dim_size);
@@ -1126,7 +1126,7 @@ static CL_Obj bi_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "AREF: too few arguments");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= vec->length)
             cl_error(CL_ERR_ARGS, "AREF: index %d out of range", (int)idx);
         return cl_vector_data(vec)[idx];
@@ -1145,7 +1145,7 @@ static CL_Obj bi_svref(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "SVREF: not a simple vector");
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "SVREF: index must be a fixnum");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= vec->length)
         cl_error(CL_ERR_ARGS, "SVREF: index %d out of range", (int)idx);
     return cl_vector_data(vec)[idx];
@@ -1186,7 +1186,7 @@ CL_Obj cl_vector_ref1(CL_Obj vec, CL_Obj idx, int kind)
             cl_error(CL_ERR_TYPE, "%s: index must be an integer", w);
         cl_error(CL_ERR_TYPE, "%s: index must be a fixnum", w);
     }
-    i = CL_FIXNUM_VAL(idx);
+    i = CL_FIXNUM_INT32(idx);
 
     if (kind == CL_AREF_KIND_CHAR || kind == CL_AREF_KIND_SCHAR) {
         if (i < 0 || (uint32_t)i >= cl_string_length(vec))
@@ -1247,13 +1247,13 @@ static CL_Obj bi_setf_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: expected 1 index for bit vector");
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "%SETF-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[2]);
+        idx = CL_FIXNUM_INT32(args[2]);
         /* (SETF AREF) accesses the underlying array, ignoring fill pointers. */
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: index %d out of range", (int)idx);
         if (!CL_FIXNUM_P(value))
             cl_error(CL_ERR_TYPE, "%SETF-AREF: value must be 0 or 1 for bit vector");
-        val = CL_FIXNUM_VAL(value);
+        val = CL_FIXNUM_INT32(value);
         if (val != 0 && val != 1)
             cl_error(CL_ERR_TYPE, "%SETF-AREF: value must be 0 or 1");
         cl_bv_set_bit(bv, (uint32_t)idx, val);
@@ -1266,7 +1266,7 @@ static CL_Obj bi_setf_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: expected 1 index for string");
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "%SETF-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[2]);
+        idx = CL_FIXNUM_INT32(args[2]);
         if (idx < 0 || (uint32_t)idx >= cl_string_length(array))
             cl_error(CL_ERR_ARGS, "%SETF-AREF: index %d out of range", (int)idx);
         if (!CL_CHAR_P(value))
@@ -1282,7 +1282,7 @@ static CL_Obj bi_setf_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: expected 1 index for byte vector");
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "%SETF-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[2]);
+        idx = CL_FIXNUM_INT32(args[2]);
         /* (SETF AREF) accesses the underlying array, ignoring fill pointers. */
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: index %d out of range", (int)idx);
@@ -1307,8 +1307,8 @@ static CL_Obj bi_setf_aref(CL_Obj *args, int n)
             int32_t idx;
             if (!CL_FIXNUM_P(args[d + 2]))
                 cl_error(CL_ERR_TYPE, "%SETF-AREF: index must be a fixnum");
-            idx = CL_FIXNUM_VAL(args[d + 2]);
-            dim_size = (uint32_t)CL_FIXNUM_VAL(vec->data[d]);
+            idx = CL_FIXNUM_INT32(args[d + 2]);
+            dim_size = (uint32_t)CL_FIXNUM_INT32(vec->data[d]);
             if (idx < 0 || (uint32_t)idx >= dim_size)
                 cl_error(CL_ERR_ARGS, "%SETF-AREF: index %d out of range for dimension %d (size %d)",
                          (int)idx, d, (int)dim_size);
@@ -1321,7 +1321,7 @@ static CL_Obj bi_setf_aref(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: expected 1 index, got %d", nindices);
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "%SETF-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[2]);
+        idx = CL_FIXNUM_INT32(args[2]);
         if (idx < 0 || (uint32_t)idx >= vec->length)
             cl_error(CL_ERR_ARGS, "%SETF-AREF: index %d out of range", (int)idx);
         row_major = (uint32_t)idx;
@@ -1418,7 +1418,7 @@ static CL_Obj bi_array_displacement(CL_Obj *args, int n)
             CL_Obj backing = v->data[base];
             uint32_t offset = 0;
             if (CL_FIXNUM_P(v->data[base + 1]))
-                offset = (uint32_t)CL_FIXNUM_VAL(v->data[base + 1]);
+                offset = (uint32_t)CL_FIXNUM_INT32(v->data[base + 1]);
             cl_mv_count = 2;
             cl_mv_values[0] = backing;
             cl_mv_values[1] = CL_MAKE_FIXNUM((int32_t)offset);
@@ -1517,7 +1517,7 @@ static CL_Obj bi_array_dimension(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "ARRAY-DIMENSION: axis must be a fixnum");
     vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]);
-    axis = CL_FIXNUM_VAL(args[1]);
+    axis = CL_FIXNUM_INT32(args[1]);
     if (vec->rank > 1) {
         if (axis < 0 || axis >= (int32_t)vec->rank)
             cl_error(CL_ERR_ARGS, "ARRAY-DIMENSION: axis %d out of range (rank %d)",
@@ -1595,7 +1595,7 @@ static CL_Obj bi_array_in_bounds_p(CL_Obj *args, int n)
         if (nidx != 1) return CL_NIL;
         if (!CL_FIXNUM_P(args[1])) return CL_NIL;
         {
-            int32_t idx = CL_FIXNUM_VAL(args[1]);
+            int32_t idx = CL_FIXNUM_INT32(args[1]);
             return (idx >= 0 && (uint32_t)idx < bv->length) ? CL_T : CL_NIL;
         }
     }
@@ -1604,7 +1604,7 @@ static CL_Obj bi_array_in_bounds_p(CL_Obj *args, int n)
         if (nidx != 1) return CL_NIL;
         if (!CL_FIXNUM_P(args[1])) return CL_NIL;
         {
-            int32_t idx = CL_FIXNUM_VAL(args[1]);
+            int32_t idx = CL_FIXNUM_INT32(args[1]);
             return (idx >= 0 && (uint32_t)idx < len) ? CL_T : CL_NIL;
         }
     }
@@ -1613,7 +1613,7 @@ static CL_Obj bi_array_in_bounds_p(CL_Obj *args, int n)
         if (nidx != 1) return CL_NIL;
         if (!CL_FIXNUM_P(args[1])) return CL_NIL;
         {
-            int32_t idx = CL_FIXNUM_VAL(args[1]);
+            int32_t idx = CL_FIXNUM_INT32(args[1]);
             return (idx >= 0 && (uint32_t)idx < bv->length) ? CL_T : CL_NIL;
         }
     }
@@ -1626,10 +1626,10 @@ static CL_Obj bi_array_in_bounds_p(CL_Obj *args, int n)
         for (i = 0; i < nidx; i++) {
             int32_t idx, dim;
             if (!CL_FIXNUM_P(args[i + 1])) return CL_NIL;
-            idx = CL_FIXNUM_VAL(args[i + 1]);
+            idx = CL_FIXNUM_INT32(args[i + 1]);
             if (idx < 0) return CL_NIL;
             vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]); /* re-fetch */
-            dim = (vec->rank > 1) ? CL_FIXNUM_VAL(vec->data[i]) : (int32_t)vec->length;
+            dim = (vec->rank > 1) ? CL_FIXNUM_INT32(vec->data[i]) : (int32_t)vec->length;
             if (idx >= dim) return CL_NIL;
         }
     }
@@ -1692,7 +1692,7 @@ static CL_Obj bi_array_row_major_index(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: expected 1 subscript for bit vector");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ARRAY-ROW-MAJOR-INDEX: subscript must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= ((CL_BitVector *)CL_OBJ_TO_PTR(args[0]))->length)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: subscript out of range");
         return args[1];
@@ -1704,7 +1704,7 @@ static CL_Obj bi_array_row_major_index(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: expected 1 subscript for string");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ARRAY-ROW-MAJOR-INDEX: subscript must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: subscript out of range");
         return args[1];
@@ -1716,7 +1716,7 @@ static CL_Obj bi_array_row_major_index(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: expected 1 subscript for byte vector");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ARRAY-ROW-MAJOR-INDEX: subscript must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= ((CL_ByteVector *)CL_OBJ_TO_PTR(args[0]))->length)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: subscript out of range");
         return args[1];
@@ -1735,8 +1735,8 @@ static CL_Obj bi_array_row_major_index(CL_Obj *args, int n)
             int32_t idx;
             if (!CL_FIXNUM_P(args[d + 1]))
                 cl_error(CL_ERR_TYPE, "ARRAY-ROW-MAJOR-INDEX: subscript must be a fixnum");
-            idx = CL_FIXNUM_VAL(args[d + 1]);
-            dim_size = (uint32_t)CL_FIXNUM_VAL(vec->data[d]);
+            idx = CL_FIXNUM_INT32(args[d + 1]);
+            dim_size = (uint32_t)CL_FIXNUM_INT32(vec->data[d]);
             if (idx < 0 || (uint32_t)idx >= dim_size)
                 cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: subscript %d out of range for dimension %d",
                          (int)idx, d);
@@ -1748,7 +1748,7 @@ static CL_Obj bi_array_row_major_index(CL_Obj *args, int n)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: expected 1 subscript, got %d", nindices);
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ARRAY-ROW-MAJOR-INDEX: subscript must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= vec->length)
             cl_error(CL_ERR_ARGS, "ARRAY-ROW-MAJOR-INDEX: subscript %d out of range", (int)idx);
         row_major = (uint32_t)idx;
@@ -1770,7 +1770,7 @@ static CL_Obj bi_row_major_aref(CL_Obj *args, int n)
         CL_BitVector *bv = (CL_BitVector *)CL_OBJ_TO_PTR(args[0]);
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "ROW-MAJOR-AREF: index out of range");
         return CL_MAKE_FIXNUM(cl_bv_get_bit(bv, (uint32_t)idx));
@@ -1778,7 +1778,7 @@ static CL_Obj bi_row_major_aref(CL_Obj *args, int n)
     if (CL_ANY_STRING_P(args[0])) {
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
             cl_error(CL_ERR_ARGS, "ROW-MAJOR-AREF: index %d out of range", (int)idx);
         return CL_MAKE_CHAR(cl_string_char_at(args[0], (uint32_t)idx));
@@ -1787,7 +1787,7 @@ static CL_Obj bi_row_major_aref(CL_Obj *args, int n)
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "ROW-MAJOR-AREF: index out of range");
         return CL_MAKE_FIXNUM(cl_bytevec_get(bv, (uint32_t)idx));
@@ -1797,7 +1797,7 @@ static CL_Obj bi_row_major_aref(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "ROW-MAJOR-AREF: index must be a fixnum");
     vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]);
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= vec->length)
         cl_error(CL_ERR_ARGS, "ROW-MAJOR-AREF: index %d out of range (size %d)",
                  (int)idx, (int)vec->length);
@@ -1815,12 +1815,12 @@ static CL_Obj bi_setf_row_major_aref(CL_Obj *args, int n)
         int32_t val;
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "%SETF-ROW-MAJOR-AREF: index out of range");
         if (!CL_FIXNUM_P(args[2]))
             cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: value must be 0 or 1 for bit vector");
-        val = CL_FIXNUM_VAL(args[2]);
+        val = CL_FIXNUM_INT32(args[2]);
         if (val != 0 && val != 1)
             cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: value must be 0 or 1");
         cl_bv_set_bit(bv, (uint32_t)idx, val);
@@ -1829,7 +1829,7 @@ static CL_Obj bi_setf_row_major_aref(CL_Obj *args, int n)
     if (CL_ANY_STRING_P(args[0])) {
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= cl_string_length(args[0]))
             cl_error(CL_ERR_ARGS, "%SETF-ROW-MAJOR-AREF: index %d out of range", (int)idx);
         if (!CL_CHAR_P(args[2]))
@@ -1841,7 +1841,7 @@ static CL_Obj bi_setf_row_major_aref(CL_Obj *args, int n)
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(args[0]);
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: index must be a fixnum");
-        idx = CL_FIXNUM_VAL(args[1]);
+        idx = CL_FIXNUM_INT32(args[1]);
         if (idx < 0 || (uint32_t)idx >= bv->length)
             cl_error(CL_ERR_ARGS, "%SETF-ROW-MAJOR-AREF: index out of range");
         cl_bytevec_set(bv, idx,
@@ -1855,7 +1855,7 @@ static CL_Obj bi_setf_row_major_aref(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "%SETF-ROW-MAJOR-AREF: index must be a fixnum");
     vec = (CL_Vector *)CL_OBJ_TO_PTR(args[0]);
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= vec->length)
         cl_error(CL_ERR_ARGS, "%SETF-ROW-MAJOR-AREF: index %d out of range (size %d)",
                  (int)idx, (int)vec->length);
@@ -1906,7 +1906,7 @@ static CL_Obj bi_setf_fill_pointer(CL_Obj *args, int n)
             cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): bit vector has no fill pointer");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): new value must be a fixnum");
-        new_fp = CL_FIXNUM_VAL(args[1]);
+        new_fp = CL_FIXNUM_INT32(args[1]);
         if (new_fp < 0 || (uint32_t)new_fp > bv->length)
             cl_error(CL_ERR_ARGS, "(SETF FILL-POINTER): %d out of range (0-%d)",
                      (int)new_fp, (int)bv->length);
@@ -1919,7 +1919,7 @@ static CL_Obj bi_setf_fill_pointer(CL_Obj *args, int n)
             cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): byte vector has no fill pointer");
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): new value must be a fixnum");
-        new_fp = CL_FIXNUM_VAL(args[1]);
+        new_fp = CL_FIXNUM_INT32(args[1]);
         if (new_fp < 0 || (uint32_t)new_fp > bv->length)
             cl_error(CL_ERR_ARGS, "(SETF FILL-POINTER): %d out of range (0-%d)",
                      (int)new_fp, (int)bv->length);
@@ -1933,7 +1933,7 @@ static CL_Obj bi_setf_fill_pointer(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): vector has no fill pointer");
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "(SETF FILL-POINTER): new value must be a fixnum");
-    new_fp = CL_FIXNUM_VAL(args[1]);
+    new_fp = CL_FIXNUM_INT32(args[1]);
     if (new_fp < 0 || (uint32_t)new_fp > vec->length)
         cl_error(CL_ERR_ARGS, "(SETF FILL-POINTER): %d out of range (0-%d)",
                  (int)new_fp, (int)vec->length);
@@ -2042,7 +2042,7 @@ static uint32_t vpe_new_capacity(CL_Obj *args, int n, uint32_t old_len,
     if (new_cap < min_cap) new_cap = min_cap;
     /* Honor optional extension argument */
     if (n >= 3 && CL_FIXNUM_P(args[2])) {
-        int32_t ext_val = CL_FIXNUM_VAL(args[2]);
+        int32_t ext_val = CL_FIXNUM_INT32(args[2]);
         if (ext_val < 0)
             cl_error(CL_ERR_TYPE,
                      "VECTOR-PUSH-EXTEND: extension must be a non-negative integer (got %d)",
@@ -2071,7 +2071,7 @@ static int bv_push_bit(CL_Obj value, const char *who)
     if (!CL_FIXNUM_P(value) ||
         (CL_FIXNUM_VAL(value) != 0 && CL_FIXNUM_VAL(value) != 1))
         cl_error(CL_ERR_TYPE, "%s: a bit vector holds only 0 or 1", who);
-    return (int)CL_FIXNUM_VAL(value);
+    return (int)CL_FIXNUM_INT32(value);
 }
 
 /* (vector-push new-element vector) → index or NIL */
@@ -2329,16 +2329,16 @@ CL_Obj bi_adjust_array(CL_Obj *args, int n)
         if (CL_FIXNUM_VAL(args[1]) < 0)
             cl_error(CL_ERR_TYPE,
                      "ADJUST-ARRAY: array dimension must be non-negative (got %d)",
-                     (int)CL_FIXNUM_VAL(args[1]));
-        new_len = (uint32_t)CL_FIXNUM_VAL(args[1]);
+                     (int)CL_FIXNUM_INT32(args[1]));
+        new_len = (uint32_t)CL_FIXNUM_INT32(args[1]);
     } else if (CL_CONS_P(args[1])) {
         if (!CL_FIXNUM_P(cl_car(args[1])))
             cl_error(CL_ERR_TYPE, "ADJUST-ARRAY: dimension must be a fixnum");
         if (CL_FIXNUM_VAL(cl_car(args[1])) < 0)
             cl_error(CL_ERR_TYPE,
                      "ADJUST-ARRAY: array dimension must be non-negative (got %d)",
-                     (int)CL_FIXNUM_VAL(cl_car(args[1])));
-        new_len = (uint32_t)CL_FIXNUM_VAL(cl_car(args[1]));
+                     (int)CL_FIXNUM_INT32(cl_car(args[1])));
+        new_len = (uint32_t)CL_FIXNUM_INT32(cl_car(args[1]));
     } else {
         cl_error(CL_ERR_TYPE, "ADJUST-ARRAY: invalid dimensions");
         return CL_NIL;
@@ -2359,7 +2359,7 @@ CL_Obj bi_adjust_array(CL_Obj *args, int n)
                 new_fp = new_len;
                 has_fp = 1;
             } else if (CL_FIXNUM_P(args[i + 1])) {
-                new_fp = (uint32_t)CL_FIXNUM_VAL(args[i + 1]);
+                new_fp = (uint32_t)CL_FIXNUM_INT32(args[i + 1]);
                 has_fp = 1;
             }
         }
@@ -2428,7 +2428,7 @@ CL_Obj bi_adjust_array(CL_Obj *args, int n)
                 cl_error(CL_ERR_TYPE,
                          "ADJUST-ARRAY: :initial-element for a bit vector "
                          "must be 0 or 1");
-            fill_bit = (int)CL_FIXNUM_VAL(initial_element);
+            fill_bit = (int)CL_FIXNUM_INT32(initial_element);
         }
         return bv_resize(&args[0], new_len, fill_bit, new_fp, "ADJUST-ARRAY");
     }

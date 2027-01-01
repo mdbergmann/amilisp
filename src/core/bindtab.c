@@ -567,7 +567,7 @@ static void parse_field_type(BtBuild *b, CL_Obj type, const uint8_t *name, uint3
                     b->row, (int)nlen, (const char *)name);
         *kind = CL_STUB_PEEK_IDX;
         *elt_size = cl_ffi_ctype_size(*ctype);
-        *count = CL_FIXNUM_VAL(cnt);
+        *count = CL_FIXNUM_INT32(cnt);
         return;
     }
     *ctype = cl_ffi_ctype_from_keyword(type);
@@ -583,7 +583,7 @@ static void add_field(BtBuild *b, const uint8_t *name, uint32_t nlen, CL_Obj typ
     if (!CL_FIXNUM_P(offset_obj) || CL_FIXNUM_VAL(offset_obj) < 0)
         BT_FAIL(b, "DEFINE-BINDING-TABLE: row %d (%.*s): field offset must be a non-negative fixnum",
                 b->row, (int)nlen, (const char *)name);
-    offset = CL_FIXNUM_VAL(offset_obj);
+    offset = CL_FIXNUM_INT32(offset_obj);
     parse_field_type(b, type, name, nlen, &kind, &ctype, &elt_size, &count);
     if (kind == CL_STUB_PEEK_IDX && offset > 0xFFFF)
         BT_FAIL(b, "DEFINE-BINDING-TABLE: row %d (%.*s): array field offset must be <= 65535",
@@ -664,7 +664,7 @@ static void parse_row(BtBuild *b, CL_Obj row)
             if (kw_is(o, "NOT-MORPHOS")) flags |= CL_BT_F_NOT_MORPHOS;
             else if (kw_is(o, "MORPHOS")) flags |= CL_BT_F_MORPHOS;
             else if (CL_FIXNUM_P(o) && CL_FIXNUM_VAL(o) > 0 && CL_FIXNUM_VAL(o) <= 255)
-                minver = CL_FIXNUM_VAL(o);
+                minver = CL_FIXNUM_INT32(o);
             else
                 BT_FAIL(b, "DEFINE-BINDING-TABLE: row %d (%.*s): unknown option %s (expected :not-morphos, :morphos or a minimum library version 1..255)",
                         b->row, (int)nlen, (const char *)nbuf,

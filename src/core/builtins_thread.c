@@ -464,7 +464,7 @@ static void *thread_entry(void *arg)
 static uint32_t mt_size_arg(CL_Obj val, const char *kw, uint32_t cap)
 {
     int32_t v;
-    if (!CL_FIXNUM_P(val) || (v = CL_FIXNUM_VAL(val)) <= 0 ||
+    if (!CL_FIXNUM_P(val) || (v = CL_FIXNUM_INT32(val)) <= 0 ||
         (uint32_t)v > cap)
         cl_error(CL_ERR_TYPE,
                  "MP:MAKE-THREAD: %s must be a positive fixnum <= %u",
@@ -1999,7 +1999,7 @@ static CL_Obj bi_stop_workers(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "MP::%%STOP-WORKERS: TIMEOUT-MS must be a "
                  "non-negative fixnum");
     return CL_MAKE_FIXNUM((int32_t)cl_thread_stop_workers(
-                              (uint32_t)CL_FIXNUM_VAL(args[0])));
+                              (uint32_t)CL_FIXNUM_INT32(args[0])));
 }
 
 /* ================================================================
@@ -2069,9 +2069,9 @@ static CL_Obj bi_drain_os_threads(CL_Obj *args, int n)
         !CL_FIXNUM_P(args[1]) || CL_FIXNUM_VAL(args[1]) < 0)
         cl_error(CL_ERR_TYPE, "MP::%%DRAIN-OS-THREADS: KEEP and TIMEOUT-MS "
                  "must be non-negative fixnums");
-    keep = (uint32_t)CL_FIXNUM_VAL(args[0]);
+    keep = (uint32_t)CL_FIXNUM_INT32(args[0]);
     cl_gc_enter_safe_region();
-    left = platform_thread_drain(&keep, (uint32_t)CL_FIXNUM_VAL(args[1]));
+    left = platform_thread_drain(&keep, (uint32_t)CL_FIXNUM_INT32(args[1]));
     cl_gc_leave_safe_region();
     return CL_MAKE_FIXNUM((int32_t)left);
 }
@@ -2087,7 +2087,7 @@ static CL_Obj bi_set_thread_exit_delay(CL_Obj *args, int n)
         cl_error(CL_ERR_TYPE, "MP::%%SET-THREAD-EXIT-DELAY: MS must be a "
                  "non-negative fixnum");
     return CL_MAKE_FIXNUM((int32_t)platform_thread_set_exit_delay(
-                              (uint32_t)CL_FIXNUM_VAL(args[0])));
+                              (uint32_t)CL_FIXNUM_INT32(args[0])));
 }
 
 /* (mp::%lock-held-p lock) -> bool
@@ -2176,7 +2176,7 @@ static CL_Obj bi_cas_svref(CL_Obj *args, int n)
     if (!CL_FIXNUM_P(args[1]))
         cl_signal_type_error(args[1], "FIXNUM",
                              "MP:COMPARE-AND-SWAP (SVREF index)");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= vec->length)
         cl_error(CL_ERR_ARGS,
                  "MP:COMPARE-AND-SWAP (SVREF): index %d out of range for a "
@@ -2199,7 +2199,7 @@ static CL_Obj bi_cas_struct_slot(CL_Obj *args, int n)
         cl_signal_type_error(args[1], "FIXNUM",
                              "MP:COMPARE-AND-SWAP (structure slot index)");
     st = (CL_Struct *)CL_OBJ_TO_PTR(args[0]);
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0 || (uint32_t)idx >= st->n_slots)
         cl_error(CL_ERR_ARGS,
                  "MP:COMPARE-AND-SWAP (structure slot): index %d out of range "

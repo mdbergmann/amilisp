@@ -132,8 +132,8 @@ static CL_Obj bi_make_test_stream(CL_Obj *args, int n)
     CL_UNUSED(n);
     if (!CL_FIXNUM_P(args[0]) || !CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "%MAKE-TEST-STREAM: arguments must be fixnums");
-    dir = (uint32_t)CL_FIXNUM_VAL(args[0]);
-    stype = (uint32_t)CL_FIXNUM_VAL(args[1]);
+    dir = (uint32_t)CL_FIXNUM_INT32(args[0]);
+    stype = (uint32_t)CL_FIXNUM_INT32(args[1]);
     return cl_make_stream(dir, stype);
 }
 
@@ -243,7 +243,7 @@ static CL_Obj bi_write_byte(CL_Obj *args, int n)
 
     if (!CL_FIXNUM_P(args[0]))
         cl_error(CL_ERR_TYPE, "WRITE-BYTE: argument is not an integer");
-    byte = CL_FIXNUM_VAL(args[0]);
+    byte = CL_FIXNUM_INT32(args[0]);
     if (byte < 0 || byte > 255)
         cl_error(CL_ERR_GENERAL, "WRITE-BYTE: byte value %d out of range 0-255", byte);
     stream = args[1];
@@ -429,9 +429,9 @@ static CL_Obj bi_write_string(CL_Obj *args, int n)
         CL_Obj kw = args[i];
         CL_Obj val = args[i + 1];
         if (kw == KW_START && CL_FIXNUM_P(val))
-            start = (uint32_t)CL_FIXNUM_VAL(val);
+            start = (uint32_t)CL_FIXNUM_INT32(val);
         else if (kw == KW_END && !CL_NULL_P(val) && CL_FIXNUM_P(val))
-            end = (uint32_t)CL_FIXNUM_VAL(val);
+            end = (uint32_t)CL_FIXNUM_INT32(val);
     }
 
     if (start > slen) start = slen;
@@ -625,9 +625,9 @@ static CL_Obj bi_make_string_input_stream(CL_Obj *args, int n)
     end = slen;
 
     if (n >= 2 && CL_FIXNUM_P(args[1]))
-        start = (uint32_t)CL_FIXNUM_VAL(args[1]);
+        start = (uint32_t)CL_FIXNUM_INT32(args[1]);
     if (n >= 3 && !CL_NULL_P(args[2]) && CL_FIXNUM_P(args[2]))
-        end = (uint32_t)CL_FIXNUM_VAL(args[2]);
+        end = (uint32_t)CL_FIXNUM_INT32(args[2]);
 
     if (start > slen) start = slen;
     if (end > slen) end = slen;
@@ -1228,7 +1228,7 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
             else if (args[1] == KW_END)
                 newpos = st->out_buf_len;
             else if (CL_FIXNUM_P(args[1]) && CL_FIXNUM_VAL(args[1]) >= 0)
-                newpos = (uint32_t)CL_FIXNUM_VAL(args[1]);
+                newpos = (uint32_t)CL_FIXNUM_INT32(args[1]);
             else
                 cl_signal_type_error(args[1],
                                      "(OR (INTEGER 0 *) (MEMBER :START :END))",
@@ -1258,7 +1258,7 @@ static CL_Obj bi_file_position(CL_Obj *args, int n)
             else if (args[1] == KW_END)
                 newpos = st->out_buf_len;
             else if (CL_FIXNUM_P(args[1]) && CL_FIXNUM_VAL(args[1]) >= 0)
-                newpos = (uint32_t)CL_FIXNUM_VAL(args[1]);
+                newpos = (uint32_t)CL_FIXNUM_INT32(args[1]);
             else
                 cl_signal_type_error(args[1],
                                      "(OR (INTEGER 0 *) (MEMBER :START :END))",
@@ -1638,7 +1638,7 @@ static int resolve_readtable_idx(CL_Obj *args, int n, int arg_idx)
 {
     if (arg_idx < n && !CL_NULL_P(args[arg_idx])) {
         if (CL_FIXNUM_P(args[arg_idx])) {
-            int idx = CL_FIXNUM_VAL(args[arg_idx]);
+            int idx = CL_FIXNUM_INT32(args[arg_idx]);
             if (idx >= 0 && idx < CL_RT_POOL_SIZE)
                 return idx;
         }
@@ -1648,7 +1648,7 @@ static int resolve_readtable_idx(CL_Obj *args, int n, int arg_idx)
     {
         CL_Obj val = cl_symbol_value(SYM_STAR_READTABLE);
         if (CL_FIXNUM_P(val)) {
-            int idx = CL_FIXNUM_VAL(val);
+            int idx = CL_FIXNUM_INT32(val);
             if (idx >= 0 && idx < CL_RT_POOL_SIZE)
                 return idx;
         }
@@ -1671,7 +1671,7 @@ static CL_Obj bi_readtablep(CL_Obj *args, int n)
 {
     CL_UNUSED(n);
     if (CL_FIXNUM_P(args[0])) {
-        int idx = CL_FIXNUM_VAL(args[0]);
+        int idx = CL_FIXNUM_INT32(args[0]);
         if (idx >= 0 && idx < CL_RT_POOL_SIZE &&
             (cl_readtable_alloc_mask & (1u << idx)))
             return CL_T;
@@ -1884,7 +1884,7 @@ static CL_Obj bi_copy_readtable(CL_Obj *args, int n)
     if (n > 1 && !CL_NULL_P(args[1])) {
         if (!CL_FIXNUM_P(args[1]))
             cl_error(CL_ERR_TYPE, "COPY-READTABLE: to argument must be a readtable or NIL");
-        to_idx = CL_FIXNUM_VAL(args[1]);
+        to_idx = CL_FIXNUM_INT32(args[1]);
     } else {
         to_idx = -1; /* allocate new */
     }
@@ -1960,7 +1960,7 @@ static CL_Obj bi_set_syntax_from_char(CL_Obj *args, int n)
     /* from-readtable: NIL = standard readtable (slot 0) per CL spec */
     if (n > 3 && !CL_NULL_P(args[3])) {
         if (CL_FIXNUM_P(args[3])) {
-            from_idx = CL_FIXNUM_VAL(args[3]);
+            from_idx = CL_FIXNUM_INT32(args[3]);
             if (from_idx < 0 || from_idx >= CL_RT_POOL_SIZE)
                 cl_error(CL_ERR_TYPE, "SET-SYNTAX-FROM-CHAR: invalid from-readtable");
         } else {

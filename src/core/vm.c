@@ -1505,7 +1505,7 @@ void cl_nlx_jump(CL_NLXFrame *f)
 void cl_handler_case_transfer(int binding_idx, CL_Obj condition)
 {
     int ni = cl_handler_stack[binding_idx].nlx_index;
-    int k = (int)CL_FIXNUM_VAL(cl_handler_stack[binding_idx].handler);
+    int k = (int)CL_FIXNUM_INT32(cl_handler_stack[binding_idx].handler);
     CL_NLXFrame *f;
     int j;
 
@@ -2558,7 +2558,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
              * displaced / bit / byte vectors, the type and range errors —
              * is the builtin's own path in cl_vector_ref1. */
             if (CL_FIXNUM_P(idx_obj)) {
-                uint32_t i = (uint32_t)CL_FIXNUM_VAL(idx_obj);
+                uint32_t i = (uint32_t)CL_FIXNUM_INT32(idx_obj);
                 if (kind != CL_AREF_KIND_SVREF && CL_STRING_P(vec)) {
                     CL_String *str = (CL_String *)CL_OBJ_TO_PTR(vec);
                     if (i < str->length) {
@@ -4503,7 +4503,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             /* Pop body result, pop dyn_mark, restore bindings, push result */
             CL_Obj result = cl_vm_pop();
             CL_Obj mark_obj = cl_vm_pop();
-            int mark = CL_FIXNUM_VAL(mark_obj);
+            int mark = CL_FIXNUM_INT32(mark_obj);
             cl_dynbind_restore_to(mark);
             cl_vm_push(result);
             VM_BREAK;
@@ -5121,7 +5121,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
                  * frame index travels in cl_pending_tag (a fixnum — see
                  * cl_handler_case_transfer), the condition in
                  * cl_pending_value; hc_clause is already set in the frame. */
-                int i = (int)CL_FIXNUM_VAL(cl_pending_tag);
+                int i = (int)CL_FIXNUM_INT32(cl_pending_tag);
                 int j;
                 if (i < cl_nlx_floor || i >= cl_nlx_top ||
                     cl_nlx_stack[i].type != CL_NLX_HANDLER_CASE) {
@@ -5244,7 +5244,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             if (thr->mv_save_top < 1)
                 cl_error(CL_ERR_GENERAL,
                          "OP_MV_RESTORE: value-save stack underflow");
-            n = (int)CL_FIXNUM_VAL(thr->mv_save_buf[--thr->mv_save_top]);
+            n = (int)CL_FIXNUM_INT32(thr->mv_save_buf[--thr->mv_save_top]);
             if (n < 0 || n > CL_MAX_MV || thr->mv_save_top < n)
                 cl_error(CL_ERR_GENERAL,
                          "OP_MV_RESTORE: corrupt value-save record");
@@ -5264,7 +5264,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             int idx;
             if (!CL_FIXNUM_P(idx_obj))
                 cl_error(CL_ERR_TYPE, "NTH-VALUE: index must be a number");
-            idx = CL_FIXNUM_VAL(idx_obj);
+            idx = CL_FIXNUM_INT32(idx_obj);
             if (idx == 0)
                 cl_vm_push(primary);
             else
@@ -5428,7 +5428,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
             int32_t idx;
             if (!CL_FIXNUM_P(idx_obj))
                 cl_error(CL_ERR_TYPE, "ASET: index must be a number");
-            idx = CL_FIXNUM_VAL(idx_obj);
+            idx = CL_FIXNUM_INT32(idx_obj);
             if (CL_BIT_VECTOR_P(vec_obj)) {
                 CL_BitVector *bv = (CL_BitVector *)CL_OBJ_TO_PTR(vec_obj);
                 int32_t v;
@@ -5436,7 +5436,7 @@ static CL_Obj cl_vm_run(int base_fp, int base_nlx)
                     cl_error(CL_ERR_ARGS, "ASET: index %d out of range", (int)idx);
                 if (!CL_FIXNUM_P(val))
                     cl_error(CL_ERR_TYPE, "ASET: value must be 0 or 1 for bit vector");
-                v = CL_FIXNUM_VAL(val);
+                v = CL_FIXNUM_INT32(val);
                 if (v != 0 && v != 1)
                     cl_error(CL_ERR_TYPE, "ASET: value must be 0 or 1 for bit vector");
                 cl_bv_set_bit(bv, (uint32_t)idx, v);

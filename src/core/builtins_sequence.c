@@ -72,14 +72,14 @@ static void parse_seq_args(CL_Obj *args, int n, int kw_start, SeqArgs *sa)
         } else if (kw == KW_KEY) {
             sa->key_fn = CL_NULL_P(val) ? CL_NIL : cl_coerce_funcdesig(val, ":KEY");
         } else if (kw == KW_START) {
-            if (CL_FIXNUM_P(val)) sa->start = CL_FIXNUM_VAL(val);
+            if (CL_FIXNUM_P(val)) sa->start = CL_FIXNUM_INT32(val);
         } else if (kw == KW_END) {
-            if (!CL_NULL_P(val) && CL_FIXNUM_P(val)) sa->end = CL_FIXNUM_VAL(val);
+            if (!CL_NULL_P(val) && CL_FIXNUM_P(val)) sa->end = CL_FIXNUM_INT32(val);
         } else if (kw == KW_COUNT) {
             /* nil => unlimited (leave sentinel -1).  A supplied integer limits
              * the count; per CLHS a negative count is treated as zero. */
             if (!CL_NULL_P(val) && CL_FIXNUM_P(val)) {
-                sa->count = CL_FIXNUM_VAL(val);
+                sa->count = CL_FIXNUM_INT32(val);
                 if (sa->count < 0) sa->count = 0;
             } else if (CL_BIGNUM_P(val)) {
                 /* A bignum :count can't bound any real sequence's match
@@ -417,7 +417,7 @@ static void arr_seq_set(CL_Obj seq, int32_t i, CL_Obj val)
         int32_t v;
         if (!CL_FIXNUM_P(val))
             cl_signal_type_error(val, "BIT", "storing into a bit vector");
-        v = CL_FIXNUM_VAL(val);
+        v = CL_FIXNUM_INT32(val);
         if (v != 0 && v != 1)
             cl_signal_type_error(val, "BIT", "storing into a bit vector");
         cl_bv_set_bit((CL_BitVector *)CL_OBJ_TO_PTR(seq), (uint32_t)i, v != 0);
@@ -876,7 +876,7 @@ static CL_Obj bi_count(CL_Obj *args, int n)
         sa.test_fn == SYM_EQL_FN &&
         sa.start >= 0 && sa.start <= end && end <= len) {
         CL_ByteVector *bv = (CL_ByteVector *)CL_OBJ_TO_PTR(seq);
-        int32_t item = CL_FIXNUM_VAL(args[0]);
+        int32_t item = CL_FIXNUM_INT32(args[0]);
         for (i = sa.start; i < end; i++)
             if (cl_bytevec_get(bv, i) == item)
                 cnt++;
@@ -2101,7 +2101,7 @@ static CL_Obj bi_reduce(CL_Obj *args, int n)
                 if (!seen_key) { key_fn = args[i + 1]; seen_key = 1; }
             } else if (args[i] == KW_START) {
                 if (!seen_start) {
-                    if (CL_FIXNUM_P(args[i + 1])) start = CL_FIXNUM_VAL(args[i + 1]);
+                    if (CL_FIXNUM_P(args[i + 1])) start = CL_FIXNUM_INT32(args[i + 1]);
                     seen_start = 1;
                 }
             } else if (args[i] == KW_END) {
@@ -2121,7 +2121,7 @@ static CL_Obj bi_reduce(CL_Obj *args, int n)
     for (i = 2; i + 1 < n; i += 2) {
         if (args[i] == KW_END) {
             if (!CL_NULL_P(args[i + 1]) && CL_FIXNUM_P(args[i + 1]))
-                end_val = CL_FIXNUM_VAL(args[i + 1]);
+                end_val = CL_FIXNUM_INT32(args[i + 1]);
             break;
         }
     }
@@ -2268,12 +2268,12 @@ static CL_Obj bi_fill(CL_Obj *args, int n)
         if (args[i] == KW_START) {
             if (!CL_FIXNUM_P(v) || CL_FIXNUM_VAL(v) < 0 || CL_FIXNUM_VAL(v) > len)
                 cl_error(CL_ERR_TYPE, "FILL: :start is not a valid bounding index");
-            start = CL_FIXNUM_VAL(v);
+            start = CL_FIXNUM_INT32(v);
         } else if (args[i] == KW_END) {
             if (!CL_NULL_P(v)) {
                 if (!CL_FIXNUM_P(v) || CL_FIXNUM_VAL(v) < 0 || CL_FIXNUM_VAL(v) > len)
                     cl_error(CL_ERR_TYPE, "FILL: :end is not a valid bounding index");
-                end_val = CL_FIXNUM_VAL(v);
+                end_val = CL_FIXNUM_INT32(v);
             } else {
                 end_val = len;
             }
@@ -2306,7 +2306,7 @@ static CL_Obj bi_fill(CL_Obj *args, int n)
         int32_t val;
         if (!CL_FIXNUM_P(item))
             cl_error(CL_ERR_TYPE, "FILL: bit vector requires 0 or 1");
-        val = CL_FIXNUM_VAL(item);
+        val = CL_FIXNUM_INT32(item);
         if (val != 0 && val != 1)
             cl_error(CL_ERR_TYPE, "FILL: bit vector requires 0 or 1");
         for (i = start; i < end_val && i < bvlen; i++)
@@ -2354,13 +2354,13 @@ static CL_Obj bi_replace(CL_Obj *args, int n)
     for (i = ((n - 2) & ~1); i >= 2; i -= 2) {
         if (i + 1 >= n) continue;
         if (args[i] == KW_START1 && CL_FIXNUM_P(args[i + 1]))
-            start1 = CL_FIXNUM_VAL(args[i + 1]);
+            start1 = CL_FIXNUM_INT32(args[i + 1]);
         else if (args[i] == KW_END1 && !CL_NULL_P(args[i + 1]) && CL_FIXNUM_P(args[i + 1]))
-            end1 = CL_FIXNUM_VAL(args[i + 1]);
+            end1 = CL_FIXNUM_INT32(args[i + 1]);
         else if (args[i] == KW_START2 && CL_FIXNUM_P(args[i + 1]))
-            start2 = CL_FIXNUM_VAL(args[i + 1]);
+            start2 = CL_FIXNUM_INT32(args[i + 1]);
         else if (args[i] == KW_END2 && !CL_NULL_P(args[i + 1]) && CL_FIXNUM_P(args[i + 1]))
-            end2 = CL_FIXNUM_VAL(args[i + 1]);
+            end2 = CL_FIXNUM_INT32(args[i + 1]);
     }
 
     count = end1 - start1;
@@ -2469,12 +2469,12 @@ static void seq_io_parse_start_end(CL_Obj *args, int n, int32_t *start,
         if (args[i] == KW_START) {
             if (!CL_FIXNUM_P(args[i + 1]))
                 cl_error(CL_ERR_TYPE, "%s: :start is not a valid bounding index", who);
-            *start = CL_FIXNUM_VAL(args[i + 1]);
+            *start = CL_FIXNUM_INT32(args[i + 1]);
         } else if (args[i] == KW_END) {
             if (!CL_NULL_P(args[i + 1])) {
                 if (!CL_FIXNUM_P(args[i + 1]))
                     cl_error(CL_ERR_TYPE, "%s: :end is not a valid bounding index", who);
-                *endp = CL_FIXNUM_VAL(args[i + 1]);
+                *endp = CL_FIXNUM_INT32(args[i + 1]);
             }
         }
     }
@@ -2664,7 +2664,7 @@ static CL_Obj bi_write_sequence(CL_Obj *args, int n)
             if (CL_CHAR_P(el)) {
                 cl_stream_write_char(args[1], CL_CHAR_VAL(el));
             } else if (CL_FIXNUM_P(el)) {
-                int32_t b = CL_FIXNUM_VAL(el);
+                int32_t b = CL_FIXNUM_INT32(el);
                 if (b < 0 || b > 255) {
                     CL_GC_UNPROTECT(1);
                     cl_error(CL_ERR_GENERAL,
@@ -2693,7 +2693,7 @@ static CL_Obj bi_elt(CL_Obj *args, int n)
      * is signalled (CLHS ELT). */
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "ELT: index is not a valid sequence index");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     len = seq_length(args[0]);   /* signals type-error if not a sequence */
     if (idx < 0 || idx >= len)
         cl_error(CL_ERR_TYPE, "ELT: index out of bounds for sequence");
@@ -2709,7 +2709,7 @@ static CL_Obj bi_setf_elt(CL_Obj *args, int n)
     CL_UNUSED(n);
     if (!CL_FIXNUM_P(args[1]))
         cl_error(CL_ERR_TYPE, "(SETF ELT): index is not a valid sequence index");
-    idx = CL_FIXNUM_VAL(args[1]);
+    idx = CL_FIXNUM_INT32(args[1]);
     if (idx < 0)
         cl_error(CL_ERR_TYPE, "(SETF ELT): index out of bounds for sequence");
 
@@ -2742,7 +2742,7 @@ static CL_Obj bi_setf_elt(CL_Obj *args, int n)
             cl_error(CL_ERR_TYPE, "(SETF ELT): index out of bounds for sequence");
         if (!CL_FIXNUM_P(val))
             cl_error(CL_ERR_TYPE, "(SETF ELT): value must be 0 or 1 for bit vector");
-        v = CL_FIXNUM_VAL(val);
+        v = CL_FIXNUM_INT32(val);
         if (v != 0 && v != 1)
             cl_error(CL_ERR_TYPE, "(SETF ELT): value must be 0 or 1 for bit vector");
         cl_bv_set_bit(bv, (uint32_t)idx, v);
